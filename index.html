@@ -3166,6 +3166,63 @@ function _sanitizeQueuedOps(){
     _setDeadOps(_getDeadOps().map(op=>{ _sanitizeUuidRow(op.row); return op; }));
   }catch(e){}
 }
+// ═══ 📬 ACCOUNT ENTRY "PUGYO KI PUGENA" LEDGER (bill harayo fix) ═══
+// Bill/cheque/party/bhuktani save garda yo device ma euta "pathaeko" suchi
+// basncha. Server bata aaune sync ma tyo row dekhepachhi matra suchi bata
+// hatcha. 30 minute ko PURA sync ma pani server ma bhetiena bhane (net ma
+// harayo, browser band bhayo, storage bharyo...) app le AAFAI feri pathaucha.
+// Natra pahile jasto "Save bhayo" dekhaera pachhi chupchap haraune sambhavana.
+const NK_LEDGER_TABLES = new Set(['nk_purchase','nk_cheque','nk_party','nk_party_payment','nk_bank_txn','nk_bank_account']);
+const NK_LEDGER_KEY = 'nk_sent_ledger', NK_LEDGER_DAYS = 14;
+function _ledgerGet(){ try{ return JSON.parse(localStorage.getItem(NK_LEDGER_KEY)||'[]') || []; }catch(e){ return []; } }
+function _ledgerSet(l){
+  const cut = Date.now() - NK_LEDGER_DAYS*86400000;
+  l = l.filter(x=>x && x.at > cut).slice(-400);
+  try{ localStorage.setItem(NK_LEDGER_KEY, JSON.stringify(l)); return; }catch(e){}
+  // thau bhaena — photo bina rakhne (bill ko hisab nai mukhya)
+  const slim = l.map(x=>{ if (!x.row) return x; const r = {...x.row}; delete r.photo; delete r.photo_thumb; return {...x, row:r, slim:true}; });
+  try{ localStorage.setItem(NK_LEDGER_KEY, JSON.stringify(slim)); return; }catch(e){}
+  try{ _evictBigLocalCaches(); localStorage.setItem(NK_LEDGER_KEY, JSON.stringify(slim)); }catch(e){}
+}
+function _ledgerAdd(table, row){
+  if (!NK_LEDGER_TABLES.has(table) || !row || !row.id || _isViewAs()) return;
+  const l = _ledgerGet().filter(x=>!(x.t===table && x.id===row.id));
+  l.push({t:table, id:row.id, row:{...row}, at:Date.now(), n:0, by:CURRENT_USER?.username||''});
+  _ledgerSet(l);
+}
+function _ledgerForget(table, id){
+  const l = _ledgerGet(); const k = l.filter(x=>!(x.t===table && x.id===id));
+  if (k.length !== l.length) _ledgerSet(k);
+}
+// Server ko sync ma aaeka id = pugisakeko → suchi bata hataune
+function _ledgerConfirm(table, srvIds){
+  const l = _ledgerGet(); if (!l.length) return;
+  const k = l.filter(x=>!(x.t===table && srvIds.has(x.id)));
+  if (k.length !== l.length) _ledgerSet(k);
+}
+// PURA sync (server ko sabai row) ma pani nabhetiye — feri pathaune
+function _ledgerResend(table, srvIds, pullStartedAt){
+  if (_isViewAs()) return 0;
+  const me = CURRENT_USER?.username||'';
+  const l = _ledgerGet();
+  const qIds = new Set(getQueue().filter(o=>o.table===table && o.op==='insert').map(o=>o.row?.id));
+  let n = 0;
+  l.forEach(x=>{
+    if (x.t!==table || srvIds.has(x.id) || qIds.has(x.id)) return;
+    if (x.by && me && x.by!==me) return;                 // arkai ID ko entry — tyo ID le nai pathaos
+    if (x.at > pullStartedAt - 60000) return;             // bharkhar pathaeko — server ma pugdai hola
+    x.n = (x.n||0) + 1; x.lastTry = Date.now();
+    pushQueue({op:'insert', table, row:{...x.row}});
+    n++;
+  });
+  if (n){
+    _ledgerSet(l);
+    try{ showToast(`📬 ${n} wata ${table==='nk_purchase'?'bill':'entry'} server ma pugeko thiyena — app le feri pathaudai cha`, 'err'); }catch(e){}
+    setTimeout(()=>{ try{ flushQueue().then(()=>{ try{ refreshCurrentPage(); }catch(e){} }); }catch(e){} }, 1500);
+  }
+  return n;
+}
+function _ledgerPending(table){ return _ledgerGet().filter(x=>x.t===table); }
 function pushQueue(op){
   if (_isViewAs()) return null;   // herne (view-as) mode ma kehi queue hudaina
   _sanitizeUuidRow(op.row);
@@ -3244,6 +3301,7 @@ async function dbInsert(table, row){
     // phone ko net gayo bhane pani row haraudaina, pachhi aafai jancha
     let qid = null;
     try{ qid = pushQueue({op:'insert', table, row:{...row}}); }catch(e){ console.warn('queue write failed', e); }
+    try{ _ledgerAdd(table, row); }catch(e){}
     const w = _noteWrite({table, op:'insert', row:{...row}});
     try{
       const sendRow = {...row};
@@ -3257,7 +3315,8 @@ async function dbInsert(table, row){
       if (_isDeniedErr(e)){
         // Server le anumati diyena — queue ma ghumirakhne haina
         _dropQueued(qid); w.doneAt = Date.now();
-        showToast('⛔ Yo save garne anumati tapaiko account ma chhaina ('+table.replace('nk_','')+')','err');
+        try{ _ledgerForget(table, row.id); }catch(e){}
+        showToast('⛔ Yo save garne anumati tapaiko account ma chhaina ('+table.replace('nk_','')+') — yo entry server ma gaena','err');
         return row;
       }
       if (_isDuplicateErr(e)){
@@ -3272,6 +3331,7 @@ async function dbInsert(table, row){
     }
   } else {
     pushQueue({op:'insert', table, row});
+    try{ _ledgerAdd(table, row); }catch(e){}
     return row;
   }
 }
@@ -3325,6 +3385,7 @@ async function dbHardDelete(table, id){
   // nk_purge RPC bata matra huncha.
   DB.data[table] = (DB.data[table]||[]).filter(r=>r.id!==id);
   saveLocal(table);
+  try{ _ledgerForget(table, id); }catch(e){}
   if (ONLINE_MODE && navigator.onLine && sb && !String(id).startsWith('l_')){
     const res = await callSecureRpc('nk_purge', {p_table: table, p_id: id}, {quiet:false});
     if (!res.ok && res.reason!=='not_allowed' && res.reason!=='no_token'){
@@ -3564,7 +3625,7 @@ const PULL_SOURCE = { 'nk_purchase': 'nk_purchase_lite', 'nk_users': 'nk_users_l
 // Samasya: kunai device ma app ghanta-ghanta kholirakhda PURANO build nai
 // chalirahanthyo — naya feature (jastai Petrol, rate Edit button) dekhinnathyo.
 // Ab app le server ko index.html ko version herera "naya version aayo" bhancha.
-const APP_BUILD = '20261124-1800';
+const APP_BUILD = '20261129-1700';
 // Party lai gareko bhuktani (aanshik/peski) — bill sanga sidhai najodine rakam
 if (typeof TABLES !== 'undefined' && !TABLES.includes('nk_party_payment')) TABLES.push('nk_party_payment');
 if (typeof TABLES !== 'undefined' && !TABLES.includes('nk_bank_recon')) TABLES.push('nk_bank_recon');
@@ -3668,7 +3729,10 @@ async function _pullPaged(tbl, sinceDateBs, cap, selfOnly, changedSince){
         p_changed_since: changedSince || null});
       if (error) throw error;
       if (!res || !res.ok){
-        if (res && res.reason==='no_session'){ _onSessionExpired(tok); return out; }
+        // SESSION SAKIYO: pahile yaha khali [] farkinthyo → pullAll le tyo table
+        // ko SABAI local data metthyo (bill list khali = "bill harayo"). Aba
+        // error falne — local data jasta ko tastai rahancha, login pachhi milcha.
+        if (res && res.reason==='no_session'){ _onSessionExpired(tok); const e=new Error('pull: no_session'); e.code='NK_NOSESSION'; throw e; }
         if (res && res.reason==='must_change'){ _forcePwChange(); const e=new Error('pull: must_change'); e.code='NK_MUST_CHANGE'; throw e; }
         throw new Error('pull: '+((res&&res.reason)||'failed'));
       }
@@ -3678,7 +3742,7 @@ async function _pullPaged(tbl, sinceDateBs, cap, selfOnly, changedSince){
     } else {
       // SURAKSHA: token bina server bata kehi padhna milena (anon table
       // access band) — feri login garnu parcha
-      _onSessionExpired(); return out;
+      _onSessionExpired(); const e=new Error('pull: no_session'); e.code='NK_NOSESSION'; throw e;
     }
     for (const r of data){
       if (r.id!=null){ if (seen.has(r.id)) continue; seen.add(r.id); }
@@ -3769,6 +3833,13 @@ async function pullAll(forceFull){
       const _inc = !!_mark;
       let data = await _pullPaged(tbl, w ? w.since : null, w ? w.cap : 200000, selfOnly, _mark);
       if ((window._sessGen||0) !== _gen) return;
+      if (Array.isArray(data) && NK_LEDGER_TABLES.has(tbl)){
+        try{
+          const _sIds = new Set(data.map(r=>r.id));
+          _ledgerConfirm(tbl, _sIds);
+          if (!_inc) _ledgerResend(tbl, _sIds, _t0);   // pura snapshot ma matra "chhaina" bhanna milcha
+        }catch(e){}
+      }
       if (data && _inc){
         // Badlieka row matra aaye — purano local data ma milaune (id anusar)
         const prevRows = DB.data[tbl]||[];
@@ -4795,7 +4866,7 @@ const MENU_SUB_NAV = {
 };
 const MENU_SUB_KW = {
   'account.statement':'stmt bank statement bibaran khata', 'account.recon':'reconciliation milan bank', 'account.cheque':'chq check',
-  'account.khata':'ledger party khata hisab', 'account.purreport':'purchase report kharid', 'account.parties':'supplier party',
+  'account.khata':'ledger party khata hisab', 'account.purchase':'bill harayo delete trash firta restore bharkhar haleka', 'account.purreport':'purchase report kharid bill harayo nabhetieko entry miti haleko miti', 'account.parties':'supplier party',
   'hajiri.salary':'talab tlb payroll', 'hajiri.mark':'hajir attendance present', 'attendance.live':'team live hajiri',
   'attendance.teamreport':'team hajiri report', 'attendance.review':'approve approval pending', 'attendance.report':'attendance report',
   'landfill.entry':'taul weight weighbridge', 'landfill.report':'landfill masik monthly', 'landfill.compostreport':'compost report masik',
@@ -10980,6 +11051,7 @@ function _localWipeCascade(table, id){
   });
   DB.data[table] = (DB.data[table]||[]).filter(r=>r.id!==id);
   saveLocal(table);
+  try{ _ledgerForget(table, id); }catch(e){}
 }
 // Yo id sanga judiyeka purana atkiyeka sync/dead ops safa — banner hatos
 function _cleanupOpsFor(table, id){
@@ -15378,15 +15450,21 @@ function adminPurchaseView(){
   const view = window._purView || 'list';
   if (view==='parties') return adminPartyView();
   if (view==='report') return purchaseReportHtml();
-  const rows = liveRows('nk_purchase').sort((a,b)=>(b.purchase_date_bs||'').localeCompare(a.purchase_date_bs||'') || String(b.created_at||'').localeCompare(String(a.created_at||'')));
+  const _sortBy = window._purSort || 'bill';
+  const rows = liveRows('nk_purchase').sort(_sortBy==='entry'
+    ? (a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||''))
+    : (a,b)=>(b.purchase_date_bs||'').localeCompare(a.purchase_date_bs||'') || String(b.created_at||'').localeCompare(String(a.created_at||'')));
   const pending = rows.filter(r=>r.status!=='Paid');
+  const _trashRecent = purTrashRecent();
+  const _ledgerN = (()=>{ try{ const sv = new Set((DB.data['nk_purchase']||[]).map(r=>r.id)); return _ledgerPending('nk_purchase').filter(x=>!sv.has(x.id)).length; }catch(e){ return 0; } })();
   // "ENTRY DEKHIENA" (Anupama): list bill ko MITI anusar mildaina — purano
   // miti ko bill aaja halda tala pugthyo, ra party/khata/bill-type filter
   // lukera basthyo. Aba: bharkhar haleka mathi chhuttai, filter ko banner,
   // ra server ma pugyo/pugna baki (⏳) chinha.
   const _qIds = new Set(getQueue().filter(o=>o.table==='nk_purchase').map(o=>o.op==='insert'?o.row?.id:o.id));
   window._purQIds = _qIds;
-  const recentAdded = liveRows('nk_purchase').slice().sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||''))).slice(0,5);
+  const _recN = window._purRecentMore ? 15 : 5;
+  const recentAdded = liveRows('nk_purchase').slice().sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||''))).slice(0,_recN);
   const totalAll = rows.reduce((s,r)=>s+purchaseGross(r),0);
   const totalPending = pending.reduce((s,r)=>s+purchaseGross(r),0);
   const filterTab = window._purFilter || 'all';
@@ -15434,19 +15512,68 @@ function adminPurchaseView(){
       <button class="chip ${billTypeFilter==='PAN'?'active':''}" onclick="window._purBillType='PAN';refreshCurrentPage()">PAN Bill (${rows.filter(r=>(r.bill_type||'PAN')==='PAN').length})</button>
       <button class="chip ${billTypeFilter==='VAT'?'active':''}" onclick="window._purBillType='VAT';refreshCurrentPage()">VAT Bill (${rows.filter(r=>r.bill_type==='VAT').length})</button>
     </div>
+    <div class="chip-group" style="margin-top:6px">
+      <span class="hint" style="align-self:center">Kram:</span>
+      <button class="chip ${_sortBy!=='entry'?'active':''}" onclick="window._purSort='bill';refreshCurrentPage()">📅 Bill ko miti</button>
+      <button class="chip ${_sortBy==='entry'?'active':''}" onclick="window._purSort='entry';refreshCurrentPage()">🕐 Haleko samay (naya mathi)</button>
+    </div>
   </div>
   ${(_fActive && view!=='khata') ? `<div class="card flex-between" style="background:var(--yp);border-color:#fde68a;padding:8px 12px"><span>🔎 <b>Filter lageko cha</b> — ${shown.length} / ${rows.length} bill dekhaudai</span><button class="btn btn-sm btn-outline" onclick="window._purFilter='all';window._purParty='';window._purPartyKey='';window._purBillType='';refreshCurrentPage()">✖ Sabai dekhaune</button></div>` : ''}
+  ${(_trashRecent.length && view!=='khata') ? `<div class="card flex-between" style="background:var(--rp);border-color:#fecaca;padding:8px 12px;gap:8px">
+    <span>🗑 <b>${_trashRecent.length}</b> bill pachhillo 30 din ma <b>Delete (Trash)</b> gariyeko — bill nabhetiye yaha herau</span>
+    <button class="btn btn-sm btn-outline" onclick="openPurTrash()">Herne / Firta</button></div>` : ''}
+  ${(_ledgerN && view!=='khata') ? `<div class="card" style="background:var(--yp);border-color:#fde68a;padding:8px 12px">📬 <b>${_ledgerN}</b> bill yo device bata pathaieko tara server bata ajhai pakka bhaeko chhaina — net jodiyepachhi app aafai feri pathaucha. <a href="javascript:void 0" onclick="manualSync()">🔄 Ahile sync</a></div>` : ''}
   ${(view!=='khata' && recentAdded.length) ? `<div class="card" style="padding:10px 12px">
-    <div style="font-weight:700;font-size:13px;margin-bottom:6px">🆕 Bharkhar haleka (haleko samay anusar)</div>
+    <div class="flex-between" style="margin-bottom:6px"><b style="font-size:13px">🆕 Bharkhar haleka (haleko samay anusar)</b>
+      <a href="javascript:void 0" style="font-size:12px" onclick="window._purRecentMore=!window._purRecentMore;refreshCurrentPage()">${window._purRecentMore?'Kam dekhaune':'15 wata dekhaune'}</a></div>
     ${recentAdded.map(r=>`<div class="flex-between" style="font-size:12px;padding:4px 0;border-bottom:1px dashed var(--s4);cursor:pointer" onclick="openPurchaseForm('${r.id}')">
       <span>${r.bill_no?('#'+escHtml(r.bill_no)+' · '):''}${escHtml(r.party_name||'')} · <span class="hint">bill miti ${fmtBsDate(r.purchase_date_bs)} · ${escHtml(r.entered_by||'')}</span></span>
-      <span style="white-space:nowrap"><b>${fmtNPR(purchaseGross(r))}</b> ${_qIds.has(r.id)?'<span class="badge badge-amber" style="font-size:9px">⏳ server ma pugna baki</span>':'<span class="badge badge-green" style="font-size:9px">✓ server</span>'}</span></div>`).join('')}
+      <span style="white-space:nowrap"><b>${fmtNPR(purchaseGross(r))}</b> ${_qIds.has(r.id)?'<span class="badge badge-amber" style="font-size:9px">⏳ server ma pugna baki</span>':(_purLedgerIds().has(r.id)?'<span class="badge badge-amber" style="font-size:9px">📬 pakka hudai</span>':'<span class="badge badge-green" style="font-size:9px">✓ server</span>')}</span></div>`).join('')}
   </div>` : ''}
   ${liveSearchHtml('Bill no / party / items type garnu...')}
   <div class="card">
     ${view==='khata' ? partyKhataHtml(rows) : (shown.length===0 ? emptyState('Kunai purchase record chhaina') : shown.map(r=>purchaseRowHtml(r)).join(''))}
   </div>
   <button class="btn btn-primary btn-block" onclick="openPurchaseForm()">➕ Naya Purchase</button>`;
+}
+
+// ═══ "BILL HARAYO" — khojna sajilo ═══
+function _purEntryWhen(r){
+  try{ const d = new Date(r.created_at); if (isNaN(d)) return ''; const b = adToBs(d);
+    return fmtBsDate(bsKey(b.y,b.m,b.d)) + ' ' + d.toTimeString().slice(0,5); }catch(e){ return ''; }
+}
+function _purLedgerIds(){ try{ return new Set(_ledgerPending('nk_purchase').map(x=>x.id)); }catch(e){ return new Set(); } }
+function _purRepKey(r, mode){
+  if (mode !== 'entry') return r.purchase_date_bs || '';
+  try{ const d = new Date(r.created_at); if (isNaN(d)) return ''; const b = adToBs(d); return bsKey(b.y,b.m,b.d); }catch(e){ return ''; }
+}
+function purTrashRecent(days){
+  const cut = Date.now() - (days||30)*86400000;
+  return (DB.data['nk_purchase']||[]).filter(r=>r.deleted_at && new Date(r.deleted_at).getTime() > cut)
+    .sort((a,b)=>String(b.deleted_at).localeCompare(String(a.deleted_at)));
+}
+function openPurTrash(){
+  const list = purTrashRecent(30);
+  openModal('🗑 Delete gareka bill (30 din)', `
+    <div class="hint mb8">Galti le delete bhaeko bill "↺ Firta" thichera Purchase list ma farkaunus. Duplicate (dui choti haleko) bhae yahi rakhnus.</div>
+    ${list.length ? list.map(r=>{
+      const dup = liveRows('nk_purchase').find(x=>x.id!==r.id && String(x.bill_no||'').trim().toLowerCase()===String(r.bill_no||'').trim().toLowerCase() && r.bill_no && partyKeyOf(x)===partyKeyOf(r));
+      return `<div class="row-card">
+        <div class="row-card-title">${r.bill_no?('#'+escHtml(r.bill_no)+' — '):''}${escHtml(r.party_name||'')} <b style="float:right">${fmtNPR(purchaseGross(r))}</b></div>
+        <div class="row-card-meta">Bill miti ${fmtBsDate(r.purchase_date_bs)} · ${escHtml(r.status||'')} · Entry: ${escHtml(r.entered_by||'-')} (${escHtml(_purEntryWhen(r))})</div>
+        <div class="row-card-meta" style="color:var(--r)">🗑 Delete: ${escHtml(r.deleted_by||'-')} · ${escHtml(new Date(r.deleted_at).toLocaleString())}</div>
+        ${dup?`<div class="row-card-meta" style="color:var(--g2)">✓ Yahi bill (#${escHtml(dup.bill_no)}) list ma arko entry cha — duplicate thiyo hola</div>`:''}
+        <div class="flex gap8 mt8"><button class="btn btn-sm btn-primary" onclick="purTrashRestore('${r.id}')">↺ Firta lyaune</button></div>
+      </div>`; }).join('') : emptyState('Pachhillo 30 din ma kunai bill delete gariyeko chhaina')}
+    <div class="modal-acts"><button class="btn btn-outline" onclick="closeModal()">${t('close')||'Band'}</button></div>`);
+}
+async function purTrashRestore(id){
+  const r = (DB.data['nk_purchase']||[]).find(x=>x.id===id); if (!r) return;
+  if (!confirm(`↺ ${r.bill_no?('#'+r.bill_no+' — '):''}${r.party_name||''} (${fmtNPR(purchaseGross(r))}) Purchase list ma firta lyaune?`)) return;
+  await dbRestore('nk_purchase', id);
+  window._purHighlight = id;
+  showToast('↺ Bill firta aayo','ok');
+  closeModal(); refreshCurrentPage();
 }
 
 // ═══ PARTY KHATA — accounting logic ═══
@@ -15571,7 +15698,7 @@ function purchaseRowHtml(r){
   const _pending = window._purQIds && window._purQIds.has(r.id);
   const _isHl = window._purHighlight === r.id;
   return `
-      <div class="row-card" id="pur_row_${r.id}" ${dsAttr(r.bill_no, r.party_name, r.items, r.payment_method, r.status, r.bill_type, r.entered_by, r.purchase_date_bs)} style="${_isHl?'border:2px solid var(--g2);background:var(--gp)':(_pending?'border-color:var(--y)':'')}">
+      <div class="row-card" id="pur_row_${r.id}" ${dsAttr(r.bill_no, r.party_name, r.items, r.note, r.payment_method, r.status, r.bill_type, r.entered_by, r.purchase_date_bs, fmtBsDate(r.purchase_date_bs), r.amount, purchaseNet(r), Math.round(purchaseGross(r)))} style="${_isHl?'border:2px solid var(--g2);background:var(--gp)':(_pending?'border-color:var(--y)':'')}">
         ${_pending?'<div class="badge badge-amber" style="font-size:9px;margin-bottom:4px">⏳ server ma pugna baki — net/sync herau</div>':''}
         <div class="row-card-top">
           <div class="flex gap8" style="align-items:flex-start">
@@ -15591,7 +15718,7 @@ function purchaseRowHtml(r){
           </div>
         </div>
         ${r.note ? `<div class="row-card-meta mt8">${escHtml(r.note)}</div>` : ''}
-        <div class="row-card-meta">Entered by: ${escHtml(r.entered_by||'-')}</div>
+        <div class="row-card-meta">Entered by: ${escHtml(r.entered_by||'-')}${r.created_at?` · 🕐 ${escHtml(_purEntryWhen(r))}`:''}</div>
         <div class="flex-between mt8" style="flex-wrap:wrap;gap:6px">
           <div class="flex gap8" style="flex-wrap:wrap">
             <span class="badge ${r.status==='Paid'?'badge-green':'badge-amber'}">${r.status==='Paid'?'✅ Paid':'⏳ Pending'}</span>
@@ -15947,9 +16074,10 @@ async function deletePurchase(id){
     alert(`Yo bill Cheque #${chq?.cheque_no||''} le tirisakiyeko cha!\n\nBill delete garna: pahile Cheque Register bata tyo cheque Cancel wa Delete garnu — ani bill aafai Pending farkincha, tespachhi delete garna milcha.`);
     return;
   }
-  if (!confirm('Delete garne ho?')) return;
+  if (!r) return;
+  if (!confirm(`🗑 Yo bill DELETE garne ho?\n\n${r.bill_no?('#'+r.bill_no+' — '):''}${r.party_name||''}\nMiti: ${fmtBsDate(r.purchase_date_bs)} · ${fmtNPR(purchaseGross(r))}\nEntry: ${r.entered_by||'-'}\n\n(Trash ma jancha — Purchase list mathi "🗑 Herne / Firta" bata firta lyauna milcha)`)) return;
   await dbDelete('nk_purchase', id);
-  showToast('Trash ma gayo','ok'); refreshCurrentPage();
+  showToast('🗑 Trash ma gayo — galti bhae "Herne / Firta" bata firta lyaunus','ok'); refreshCurrentPage();
 }
 
 // ═══ Purchase Payment — Pending bill tirda. Cheque method chose garda
@@ -16161,13 +16289,16 @@ function purchaseReportHtml(){
   const y = window._purY || t2.y;
   const m = window._purM !== undefined ? window._purM : 0;
   window._purY = y; window._purM = m;
-  const years = [...new Set(liveRows('nk_purchase').map(r=>(r.purchase_date_bs||'').slice(0,4)).filter(Boolean))].sort();
+  const mode = window._purRepMode || 'bill';
+  const _k = r => _purRepKey(r, mode);
+  const years = [...new Set(liveRows('nk_purchase').map(r=>_k(r).slice(0,4)).filter(Boolean))].sort();
   if (!years.includes(String(y))) years.push(String(y));
   let prefix = String(y);
   if (m) prefix += '-' + String(m).padStart(2,'0');
-  const rows = liveRows('nk_purchase').filter(r=>(r.purchase_date_bs||'').startsWith(prefix))
-    .sort((a,b)=>(b.purchase_date_bs||'').localeCompare(a.purchase_date_bs||''));
-  const label = `${m?BS_MONTHS[m-1]+' ':''}${y}`;
+  const rows = liveRows('nk_purchase').filter(r=>_k(r).startsWith(prefix))
+    .sort((a,b)=>_k(b).localeCompare(_k(a)) || String(b.created_at||'').localeCompare(String(a.created_at||'')));
+  const label = `${m?BS_MONTHS[m-1]+' ':''}${y}${mode==='entry'?' (haleko miti anusar)':''}`;
+  const delRows = (DB.data['nk_purchase']||[]).filter(r=>r.deleted_at && _k(r).startsWith(prefix));
   const total = rows.reduce((s,r)=>s+purchaseGross(r),0);
   const pendingRows = rows.filter(r=>r.status!=='Paid');
   const totalPending = pendingRows.reduce((s,r)=>s+purchaseGross(r),0);
@@ -16197,7 +16328,14 @@ function purchaseReportHtml(){
         </select>
       </div>
     </div>
+    <div class="chip-group" style="margin-top:8px">
+      <span class="hint" style="align-self:center">Miti:</span>
+      <button class="chip ${mode!=='entry'?'active':''}" onclick="window._purRepMode='bill';refreshCurrentPage()">📅 Bill ko miti</button>
+      <button class="chip ${mode==='entry'?'active':''}" onclick="window._purRepMode='entry';refreshCurrentPage()">🕐 App ma haleko miti</button>
+    </div>
+    <div class="hint mt8">Purano miti ko bill aaja haleko bhae "Bill ko miti" ma purano mahina ma parcha — "App ma haleko miti" le aaja haleka sabai dekhaucha.</div>
   </div>
+  ${delRows.length ? `<div class="card flex-between" style="background:var(--rp);border-color:#fecaca;padding:8px 12px"><span>🗑 Yo avadhi ka <b>${delRows.length}</b> bill delete (Trash) gariyeko — report ma jodiyeko chhaina</span><button class="btn btn-sm btn-outline" onclick="openPurTrash()">Herne</button></div>` : ''}
   <div class="kpi-grid">
     <div class="kpi"><div class="kpi-val">${rows.length}</div><div class="kpi-lbl">Jamma Bill</div></div>
     <div class="kpi"><div class="kpi-val" style="color:var(--g2)">${fmtNPR(total)}</div><div class="kpi-lbl">Jamma Purchase</div></div>
@@ -16240,17 +16378,18 @@ function purchaseReportHtml(){
 function exportPurchaseReportCsv(){
   const y = window._purY, m = window._purM;
   let prefix = String(y); if (m) prefix += '-' + String(m).padStart(2,'0');
-  const rows = liveRows('nk_purchase').filter(r=>(r.purchase_date_bs||'').startsWith(prefix))
+  const mode = window._purRepMode || 'bill';
+  const rows = liveRows('nk_purchase').filter(r=>_purRepKey(r, mode).startsWith(prefix))
     .sort((a,b)=>(a.purchase_date_bs||'').localeCompare(b.purchase_date_bs||''));
   if (!rows.length){ showToast('Record chhaina','err'); return; }
   let csv = [APP_CONFIG.ORG_NAME + ' — ' + APP_CONFIG.CITY_NAME,
-    `Purchase Report: ${m?BS_MONTHS[m-1]+' ':''}${y}`,
-    'Miti,Bill No,Bill Type,Party,Items,Amount (Base),VAT 13%,Full (Amount+VAT),TDS %,TDS Amount,Tirnu Parne (Payable),Status,Payment Method,Paid Miti,Note'];
+    `Purchase Report: ${m?BS_MONTHS[m-1]+' ':''}${y}${mode==='entry'?' (app ma haleko miti anusar)':''}`,
+    'Miti,Bill No,Bill Type,Party,Items,Amount (Base),VAT 13%,Full (Amount+VAT),TDS %,TDS Amount,Tirnu Parne (Payable),Status,Payment Method,Paid Miti,Note,Entry garne,App ma haleko'];
   rows.forEach(r=>{
     csv.push([r.purchase_date_bs,r.bill_no,r.bill_type||'PAN',r.party_name,r.items,r.amount,
       r.vat_amount||0,purchaseGross(r),
       r.tds_percent||0,r.tds_amount||0,purchaseNet(r),r.status,
-      r.paid_method||r.payment_method||'',r.paid_date_bs||'',r.note||'']
+      r.paid_method||r.payment_method||'',r.paid_date_bs||'',r.note||'',r.entered_by||'',_purEntryWhen(r)]
       .map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(','));
   });
   const blob = new Blob([csv.join('\n')], {type:'text/csv'});
