@@ -2922,7 +2922,7 @@ const TABLES = ['nk_users','nk_vehicles','nk_staff','nk_fuel','nk_trip','nk_extr
   'nk_passbook','nk_hajiri','nk_salary','nk_store','nk_store_txn','nk_tolepayment','nk_maintenance','nk_bidapeski','nk_party','nk_purchase',
   'nk_bank_account','nk_bank_txn','nk_kabad_rate','nk_kabad_kharid','nk_kabad_bikri','nk_petty_cash','nk_store_fifo_layer','nk_settings','nk_attendance_log',
   'nk_gps_track','nk_attendance_breaks','nk_tole_txn','nk_road','nk_workorder','nk_daily_work','nk_cheque','nk_purchase','nk_verify_log',
-  'nk_landfill','nk_compost_intake','nk_compost_batch'];
+  'nk_landfill','nk_compost_intake','nk_compost_batch','nk_wb_log'];
 
 const DB = { data:{}, };
 // ═══ PHONE CACHE → IndexedDB ═══
@@ -3673,7 +3673,7 @@ const PULL_SOURCE = { 'nk_purchase': 'nk_purchase_lite', 'nk_users': 'nk_users_l
 // Samasya: kunai device ma app ghanta-ghanta kholirakhda PURANO build nai
 // chalirahanthyo — naya feature (jastai Petrol, rate Edit button) dekhinnathyo.
 // Ab app le server ko index.html ko version herera "naya version aayo" bhancha.
-const APP_BUILD = '20261205-1530';
+const APP_BUILD = '20261206-1730';
 // Party lai gareko bhuktani (aanshik/peski) — bill sanga sidhai najodine rakam
 if (typeof TABLES !== 'undefined' && !TABLES.includes('nk_party_payment')) TABLES.push('nk_party_payment');
 if (typeof TABLES !== 'undefined' && !TABLES.includes('nk_bank_recon')) TABLES.push('nk_bank_recon');
@@ -4134,7 +4134,7 @@ function _onLandfillLivePage(){
   // Landfill ka sabai tab + Dashboard (landfill card) — naya khep turuntai
   return CUR_PAGE === 'landfill' || (CUR_PAGE === 'dashboard' && canAccess('landfill'));
 }
-const LF_LIVE_TABLES = ['nk_landfill','nk_compost_intake','nk_compost_batch','nk_kabad_bikri','nk_kabad_rate'];
+const LF_LIVE_TABLES = ['nk_landfill','nk_compost_intake','nk_compost_batch','nk_kabad_bikri','nk_kabad_rate','nk_wb_log'];
 function _lfSig(){
   return LF_LIVE_TABLES.map(t2=>(DB.data[t2]||[]).map(r=>JSON.stringify(r)).sort().join('|')).join('##');
 }
@@ -4875,6 +4875,7 @@ const SEARCH_INDEX = [
   {label:'Bida', id:'bidapeski', keywords:'leave chutti'},
   {label:'Mero ID Card', id:'idcard', keywords:'id card photo parichaya patra khichnu mero card'},
   {label:'Landfill Site', id:'landfill', keywords:'landfill weighbridge taul waste weight julo dumping site'},
+  {label:'Landfill — Weighbridge (live taul)', id:'landfill', goto:`window._lfView='wb';gotoPage('landfill')`, keywords:'weighbridge taul tol kanta rs232 com port live log milan indicator'},
   {label:'Landfill — Compost', id:'landfill', goto:`window._lfView='compost';gotoPage('landfill')`, keywords:'compost mal organic fohor paltayo turning batch'},
   {label:'Landfill — Kabad', id:'landfill', goto:`window._lfView='kabad';gotoPage('landfill')`, keywords:'kabad scrap bikri rate'},
   {label:'Kabad (Scrap)', id:'kabad', keywords:'scrap bikri kabadi'},
@@ -5225,7 +5226,7 @@ const SUB_TAB_GUARDS = {
   _tripView:  {page:'trip',      module:'trip',       def:'entry',    map:{entry:'entry', report:'report'}},
   _hajView:   {page:'hajiri',    module:'hajiri',     def:'mark',     map:{mark:'mark', salary:'salary'}},
   _storeView: {page:'store',     module:'store',      def:'stock',    map:{stock:'stock', txn:'txn', reports:'reports'}},
-  _lfView:    {page:'landfill',  module:'landfill',   def:'entry',    map:{entry:'entry', report:'report', compost:'compost', kabad:'kabad'}},
+  _lfView:    {page:'landfill',  module:'landfill',   def:'entry',    map:{entry:'entry', wb:'entry', report:'report', compost:'compost', kabad:'kabad'}},
   _cmpView:   {page:'landfill',  module:'landfill',   def:'daily',    map:{daily:'compost', batch:'compost', report:'compostreport'}, nested:true},
   _kabadView: {page:'landfill',  module:'landfill',   def:'bikri',    map:{bikri:'kabad', kharid:'kabad', rates:'kabadrates', report:'kabadreport'}, nested:true},
   _acctView:  {page:'account',   module:'account',    def:'purchase', map:{purchase:'purchase', expense:'purchase', bank:'bank'}},
@@ -18093,11 +18094,318 @@ function exportCompostCsv(){
 function lfTabsHtml(active){
   return `<div class="tabs">
     <button class="tab-btn ${active==='entry'?'active':''}" onclick="window._lfView='entry';gotoPage('landfill')">⚖ Entry</button>
+    <button class="tab-btn ${active==='wb'?'active':''}" onclick="window._lfView='wb';gotoPage('landfill')">📡 Weighbridge</button>
     <button class="tab-btn ${active==='report'?'active':''}" onclick="window._lfView='report';gotoPage('landfill')">📊 Masik Report</button>
     <button class="tab-btn ${active==='compost'?'active':''}" onclick="window._lfView='compost';gotoPage('landfill')">🌱 Compost</button>
     <button class="tab-btn ${active==='kabad'?'active':''}" onclick="window._lfView='kabad';gotoPage('landfill')">♻ Kabad</button>
   </div>`;
 }
+// ═══ ⚖ WEIGHBRIDGE LIVE — Indicator (RS-232) → USB cable → Chrome/Edge (Web Serial) ═══
+// Landfill ko laptop ma weighbridge indicator COM port (jastai COM3, 4800 baud)
+// bata lagatar taul pathaucha. App aafai port kholera:
+//   • live taul dekhaucha (🟢 sthir / 🟡 chaldai)
+//   • Chhito Entry ma "⚖ Taul lina" — Total/Khali haat le type garnu pardaina
+//   • har gaadi (sthir taul ≥ min kg) ko "Weighbridge Log" server ma rakhcha →
+//     entry nabhaeka / haat le fereko khep report ma dekhincha
+// Indicator ko format thaha nabhae pani chalne: CR/LF/STX/ETX le frame chhutyaune,
+// parity bit hataune, "=" (ulto ank) format, kg/t, sign — sabai bujhne.
+const WB_CFG_KEY = 'nk_wb_cfg';
+const WB_DEFAULT = {baudRate:4800, dataBits:8, parity:'none', stopBits:1, minKg:300, tolKg:20, stableMs:1500, auto:true, reverse:'auto'};
+const WB = {port:null, reader:null, connected:false, connecting:false, buf:'', raw:[], frames:[], hist:[],
+  kg:null, stable:false, stableKg:null, lastAt:0, ev:null, lastEvKg:null, belowSince:0, listeners:new Set(), err:'', fmt:''};
+function wbCfg(){ try{ return {...WB_DEFAULT, ...(JSON.parse(localStorage.getItem(WB_CFG_KEY)||'{}')||{})}; }catch(e){ return {...WB_DEFAULT}; } }
+function wbSaveCfg(c){ try{ localStorage.setItem(WB_CFG_KEY, JSON.stringify({...wbCfg(), ...c})); }catch(e){} }
+function wbSupported(){ return typeof navigator!=='undefined' && 'serial' in navigator; }
+function wbOn(fn){ WB.listeners.add(fn); return ()=>WB.listeners.delete(fn); }
+function _wbEmit(){ WB.listeners.forEach(fn=>{ try{ fn(WB); }catch(e){} }); try{ wbPaint(); }catch(e){} }
+
+async function wbConnect(pick){
+  if (!wbSupported()){ showToast('⚠ Yo browser ma weighbridge jodna mildaina — laptop ma Chrome wa Edge prayog garnu','err'); return false; }
+  if (WB.connected || WB.connecting) return WB.connected;
+  WB.connecting = true; WB.err = ''; _wbEmit();
+  try{
+    let port = null;
+    if (!pick){ const ps = await navigator.serial.getPorts(); port = ps[0] || null; }
+    if (!port) port = await navigator.serial.requestPort();
+    const c = wbCfg();
+    await port.open({baudRate:+c.baudRate, dataBits:+c.dataBits, parity:c.parity, stopBits:+c.stopBits, bufferSize:4096});
+    WB.port = port; WB.connected = true; WB.buf=''; WB.hist=[]; WB.kg=null; WB.stable=false;
+    try{ localStorage.setItem('nk_wb_used','1'); }catch(e){}
+    _wbReadLoop(port);
+    showToast('⚖ Weighbridge jodiyo','ok');
+    return true;
+  }catch(e){
+    const m = String(e && e.message || e);
+    WB.err = /No port selected|cancel/i.test(m) ? '' : (/already open|Failed to open/i.test(m)
+      ? 'Port arkai program (HyperTerminal / weighbridge software) le chiseko cha — tyo band garera feri jodnu'
+      : m.slice(0,140));
+    if (WB.err) showToast('⚠ '+WB.err,'err');
+    return false;
+  }finally{ WB.connecting = false; _wbEmit(); }
+}
+async function wbDisconnect(){
+  try{ if (WB.reader){ await WB.reader.cancel(); } }catch(e){}
+  try{ if (WB.port){ await WB.port.close(); } }catch(e){}
+  WB.port=null; WB.reader=null; WB.connected=false; WB.kg=null; WB.stable=false; _wbEmit();
+}
+async function _wbReadLoop(port){
+  while (port.readable && WB.port===port){
+    let reader;
+    try{
+      reader = port.readable.getReader(); WB.reader = reader;
+      while (true){
+        const {value, done} = await reader.read();
+        if (done) break;
+        if (value && value.length) _wbFeed(value);
+      }
+    }catch(e){ WB.err = 'Cable chhutyo / port band: '+String(e && e.message || e).slice(0,80); }
+    finally{ try{ reader && reader.releaseLock(); }catch(e){} }
+    if (WB.port!==port) break;
+    await new Promise(r=>setTimeout(r, 800));
+  }
+  if (WB.port===port){ WB.connected=false; WB.port=null; _wbEmit(); setTimeout(()=>wbAutoConnect(), 3000); }
+}
+function _wbFeed(bytes){
+  for (const b of bytes){
+    WB.raw.push(b); if (WB.raw.length > 600) WB.raw.shift();
+    const c = b & 0x7F;                                  // parity bit (7E1) hataune
+    if (c===0x0D || c===0x0A || c===0x02 || c===0x03 || c===0x04){ if (WB.buf.trim()) _wbFrame(WB.buf); WB.buf=''; continue; }
+    if (c>=0x20 && c<0x7F){ WB.buf += String.fromCharCode(c); if (WB.buf.length > 48){ _wbFrame(WB.buf); WB.buf=''; } }
+  }
+  // delimiter nai napathaune indicator: 120ms dekhi naya byte aaena bhane frame sakiyo
+  clearTimeout(WB._idleT); WB._idleT = setTimeout(()=>{ if (WB.buf.trim()){ _wbFrame(WB.buf); WB.buf=''; } }, 120);
+}
+// Frame bata kg nikalne — "+012340kg", "ST,GS,  12340 kg", "=04321000" (ulto), "  12.34t"
+function wbParseFrame(s, cfg){
+  cfg = cfg || wbCfg();
+  let t = String(s||'').trim(); if (!t) return null;
+  let motion = /\b(US|MO|M)\b/.test(t) ? true : (/\b(ST|S)\b/.test(t) ? false : null);
+  let rev = false;
+  if (cfg.reverse===true || (cfg.reverse==='auto' && /^=/.test(t))){ t = t.replace(/^=/,'').split('').reverse().join(''); rev = true; }
+  const ms = [...t.matchAll(/([-+]?)\s*(\d+(?:\.\d+)?)/g)];
+  if (!ms.length) return null;
+  const m = ms[ms.length-1];
+  let v = parseFloat(m[2]); if (m[1]==='-') v = -v;
+  if (!isFinite(v)) return null;
+  if (/\d\s*t\b/i.test(t) && !/kg/i.test(t)) v = v*1000;      // tonne → kg
+  return {kg: Math.round(v), motion, rev, text: s};
+}
+function _wbFrame(s){
+  const p = wbParseFrame(s); WB.frames.push(s.slice(0,60)); if (WB.frames.length > 40) WB.frames.shift();
+  if (!p) return;
+  const now = Date.now(), cfg = wbCfg();
+  WB.kg = p.kg; WB.lastAt = now; WB.fmt = p.rev ? 'ulto ank (=)' : 'sidha';
+  WB.hist.push({t:now, kg:p.kg}); while (WB.hist.length && WB.hist[0].t < now - 6000) WB.hist.shift();
+  const win = WB.hist.filter(h=>h.t >= now - cfg.stableMs);
+  const span = win.length ? (Math.max(...win.map(h=>h.kg)) - Math.min(...win.map(h=>h.kg))) : 1e9;
+  const longEnough = WB.hist.length && (now - WB.hist[0].t) >= cfg.stableMs*0.9;
+  WB.stable = p.motion===true ? false : (win.length >= 3 && longEnough && span <= cfg.tolKg);
+  if (WB.stable) WB.stableKg = p.kg;
+  _wbEvent(now, cfg);
+  if (!WB._paintT) WB._paintT = setTimeout(()=>{ WB._paintT = null; _wbEmit(); }, 200);
+}
+// Gaadi platform ma chadhyo → sthir → orlyo = euta "taul event" (khep ko praman)
+function _wbEvent(now, cfg){
+  const kg = WB.kg;
+  if (WB.ev){
+    if (WB.stable && kg >= cfg.minKg){ WB.ev.kg = kg; WB.ev.lastStable = now; if (kg > WB.ev.max) WB.ev.max = kg; }
+    if (kg < cfg.minKg){
+      if (!WB.belowSince) WB.belowSince = now;
+      if (now - WB.belowSince > 2500){ const ev = WB.ev; WB.ev = null; WB.belowSince = 0; ev.off_at = new Date(now).toISOString(); _wbEventDone(ev); }
+    } else WB.belowSince = 0;
+  } else if (WB.stable && kg >= cfg.minKg){
+    WB.ev = {id: uid(), on_at: new Date(now).toISOString(), stable_at: new Date(now).toISOString(), kg, max: kg, lastStable: now};
+    WB.belowSince = 0;
+    try{ wbOnStableArrive(WB.ev); }catch(e){}
+  }
+}
+async function _wbEventDone(ev){
+  // Server ma praman: kahile, kati kg — entry sanga pachhi milaune
+  const d = adToBs(new Date(ev.stable_at));
+  const row = {id: ev.id, date_bs: bsKey(d.y,d.m,d.d), at: ev.stable_at, off_at: ev.off_at, weight: ev.kg, max_weight: ev.max,
+               device: (wbCfg().device || ''), entered_by: CURRENT_USER?.username || '', created_at: new Date().toISOString(),
+               landfill_id: WB._linkFor && WB._linkFor[ev.id] || null};
+  try{ if (CURRENT_USER && canAccess('landfill')) await dbInsert('nk_wb_log', row); }catch(e){}
+  _wbEmit();
+}
+function wbLiveKg(){ return (WB.connected && WB.kg!=null && Date.now()-WB.lastAt < 4000) ? WB.kg : null; }
+function wbStableKg(){ const k = wbLiveKg(); return (k!=null && WB.stable) ? k : null; }
+async function wbAutoConnect(){
+  if (!wbSupported() || WB.connected || WB.connecting) return;
+  try{ if (localStorage.getItem('nk_wb_used')!=='1') return; const ps = await navigator.serial.getPorts(); if (ps.length) await wbConnect(false); }catch(e){}
+}
+if (wbSupported()){
+  try{ navigator.serial.addEventListener('connect', ()=>setTimeout(wbAutoConnect, 800)); navigator.serial.addEventListener('disconnect', ()=>{ if (WB.connected) wbDisconnect(); }); }catch(e){}
+}
+// Live taul ko sano pill (Landfill page / form ma) — id "wb_pill" bhaeka sabai thau ma
+function wbPillHtml(big){
+  return `<span class="wb-pill" data-big="${big?1:''}">${_wbPillInner(big)}</span>`;
+}
+function _wbPillInner(big){
+  if (!wbSupported()) return '';
+  const k = wbLiveKg();
+  if (!WB.connected) return `<button type="button" class="btn btn-sm btn-outline" onclick="wbConnect(${localStorage.getItem('nk_wb_used')==='1'?'false':'true'})">⚖ ${WB.connecting?'Jodindai...':'Weighbridge jodne'}</button>`;
+  const col = k==null ? 'var(--s3)' : (WB.stable ? 'var(--g2)' : 'var(--y)');
+  const lbl = k==null ? 'Data aaena' : (WB.stable ? 'Sthir' : 'Chaldai');
+  return `<span style="display:inline-flex;align-items:center;gap:6px;border:2px solid ${col};border-radius:10px;padding:${big?'6px 12px':'2px 8px'};background:#fff">
+    <span style="width:9px;height:9px;border-radius:50%;background:${col}"></span>
+    <b style="font-size:${big?'26px':'15px'};font-variant-numeric:tabular-nums">${k==null?'—':fmtKg(k)}</b><span class="hint">kg · ${lbl}</span></span>`;
+}
+function wbPaint(){
+  document.querySelectorAll('.wb-pill').forEach(el=>{ el.innerHTML = _wbPillInner(!!el.dataset.big); });
+  document.querySelectorAll('[data-wbbtn]').forEach(b=>{
+    const k = wbStableKg(); b.disabled = k==null;
+    b.textContent = k==null ? (WB.connected ? '⚖ sthir hudai...' : '⚖ —') : `⚖ ${fmtKg(k)} lina`;
+  });
+  const raw = document.getElementById('wb_raw');
+  if (raw) raw.textContent = WB.raw.slice(-160).map(b=>b.toString(16).padStart(2,'0')).join(' ');
+  const fr = document.getElementById('wb_frames');
+  if (fr) fr.textContent = WB.frames.slice(-12).map(f=>JSON.stringify(f)).join('\n');
+  const st = document.getElementById('wb_status');
+  if (st) st.innerHTML = _wbStatusHtml();
+}
+function _wbStatusHtml(){
+  const c = wbCfg();
+  return `${WB.connected?'🟢 Jodieko':'⚪ Jodieko chhaina'} · ${c.baudRate} ${c.dataBits}-${c.parity[0].toUpperCase()}-${c.stopBits}${WB.fmt?(' · format: '+WB.fmt):''}${WB.err?`<div style="color:var(--r)">⚠ ${escHtml(WB.err)}</div>`:''}`;
+}
+// Chhito Entry khulā chha, gaadi chhaniyeko, Total khali → sthir taul aaepachhi aafai bharne
+function wbOnStableArrive(ev){
+  const sh = window._lfSheet, cfg = wbCfg();
+  if (!cfg.auto || !sh || sh.id || !document.getElementById('lfs_t_0')) return;
+  const r = sh.rows[0]; if (!r || r.total!=='') return;
+  wbTakeInto(0, 'total', ev);
+}
+window.wbTakeInto = function(i, field, ev){
+  const sh = window._lfSheet; const r = sh && sh.rows[i]; if (!r) return;
+  const kg = ev ? ev.kg : wbStableKg();
+  if (kg==null){ showToast('⚖ Taul sthir bhaeko chhaina — gaadi platform ma rokinu','err'); return; }
+  const cur = WB.ev;
+  r[field] = String(kg);
+  r[field==='total' ? 'total_src' : 'empty_src'] = 'wb';
+  if (field==='total'){
+    r.wb_at = (cur && cur.stable_at) || new Date().toISOString();
+    r.wb_ev = cur ? cur.id : null;
+    if (!r.entry){ const n = new Date(); r.entry = String(n.getHours()).padStart(2,'0')+':'+String(n.getMinutes()).padStart(2,'0'); r.entryAP = n.getHours()>=12?'PM':'AM'; }
+  }
+  lfSheetRenderRow(i);
+  try{ navigator.vibrate && navigator.vibrate(80); }catch(e){}
+  showToast(`⚖ ${field==='total'?'Total':'Khali'} ${fmtKg(kg)} kg weighbridge bata`,'ok');
+};
+// ── ⚖ Weighbridge tab: jodne, setting, raw data, aajako log milan ──
+function pageWeighbridge(){
+  const c = wbCfg(), dk = window._wbDate || bsTodayKey();
+  const logs = liveRows('nk_wb_log').filter(x=>x.date_bs===dk).sort((a,b)=>String(b.at).localeCompare(String(a.at)));
+  const lf = lfDayRows(dk);
+  const M = wbMatch(logs, lf);
+  const sel = (id, opts, v) => `<select id="${id}">${opts.map(o=>`<option value="${o}" ${String(v)===String(o)?'selected':''}>${o}</option>`).join('')}</select>`;
+  return `
+  <div class="section-head"><h2>🏔 Landfill Site</h2></div>
+  ${lfTabsHtml('wb')}
+  <div class="card" style="text-align:center">
+    <div class="card-title">⚖ Weighbridge Live</div>
+    ${wbSupported() ? `<div style="margin:6px 0">${wbPillHtml(true)}</div>
+      <div class="hint" id="wb_status">${_wbStatusHtml()}</div>
+      <div class="flex gap8 mt8" style="justify-content:center;flex-wrap:wrap">
+        ${WB.connected ? `<button class="btn btn-sm btn-outline" onclick="wbDisconnect()">⏏ Chhutyaune</button>`
+                       : `<button class="btn btn-sm btn-primary" onclick="wbConnect(true)">🔌 Port chhanera jodne</button>`}
+      </div>` : `<div class="hint" style="color:var(--r)">Yo browser ma USB/COM port padhna mildaina. Weighbridge jodeko laptop ma <b>Google Chrome</b> wa <b>Microsoft Edge</b> bata app kholnu.</div>`}
+  </div>
+  <div class="card">
+    <div class="card-title">📋 Aajako Taul Log vs Entry — ${fmtBsDate(dk)}</div>
+    <div class="field" style="margin-bottom:6px">${bsPickerHtml('wb_date', dk)}<button class="btn btn-sm btn-outline mt8" onclick="window._wbDate=bsPickerKey('wb_date');refreshCurrentPage()">Herne</button></div>
+    <div class="kpi-grid mb8">
+      <div class="kpi"><div class="kpi-val">${logs.length}</div><div class="kpi-lbl">Weighbridge ma taul</div></div>
+      <div class="kpi"><div class="kpi-val">${lf.length}</div><div class="kpi-lbl">App ma khep</div></div>
+      <div class="kpi"><div class="kpi-val" style="color:${M.noEntry.length?'var(--r)':'var(--g2)'}">${M.noEntry.length}</div><div class="kpi-lbl">Taul bhayo, entry chhaina</div></div>
+      <div class="kpi"><div class="kpi-val" style="color:${M.manual.length?'var(--y)':'var(--g2)'}">${M.manual.length}</div><div class="kpi-lbl">Haat le lekheko taul</div></div>
+    </div>
+    ${M.noEntry.length ? `<div style="font-weight:700;color:var(--r);margin-bottom:4px">⚠ Weighbridge ma taul bhayo tara app ma khep chhaina</div>
+      ${M.noEntry.map(l=>`<div class="flex-between" style="font-size:13px;padding:4px 0;border-bottom:1px dashed var(--s4)"><span>🕐 ${escHtml(new Date(l.at).toTimeString().slice(0,5))}</span><b>${fmtKg(l.weight)} kg</b></div>`).join('')}` : ''}
+    ${M.diff.length ? `<div style="font-weight:700;color:var(--y);margin:8px 0 4px">⚠ Entry ko Total weighbridge bhanda farak (±${c.tolKg*2} kg bhanda badhi)</div>
+      ${M.diff.map(x=>`<div class="flex-between" style="font-size:13px;padding:4px 0;border-bottom:1px dashed var(--s4)"><span>${escHtml(x.r.vehicle)} · ${escHtml(lfFmt12(x.r.entry_time)||'')}</span><span>App <b>${fmtKg(x.r.total_wt)}</b> · Weighbridge <b>${fmtKg(x.l.weight)}</b></span></div>`).join('')}` : ''}
+    ${(!M.noEntry.length && !M.diff.length && logs.length) ? `<div class="hint" style="color:var(--g2)">✅ Sabai taul app ko khep sanga milyo</div>` : ''}
+    ${!logs.length ? `<div class="hint">Yo din weighbridge log chhaina (laptop ma app jodieko thiyena hola)</div>` : ''}
+  </div>
+  <details class="card"><summary style="font-weight:700;cursor:pointer">⚙ Setting ra Jaanch (technician)</summary>
+    <div class="field-row mt8">
+      <div class="field"><label>Baud rate</label>${sel('wb_baud',[1200,2400,4800,9600,19200],c.baudRate)}</div>
+      <div class="field"><label>Data bits</label>${sel('wb_bits',[7,8],c.dataBits)}</div>
+      <div class="field"><label>Parity</label>${sel('wb_par',['none','even','odd'],c.parity)}</div>
+      <div class="field"><label>Stop bits</label>${sel('wb_stop',[1,2],c.stopBits)}</div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>Gaadi bhanne kamtima (kg)</label><input id="wb_min" type="number" value="${c.minKg}"></div>
+      <div class="field"><label>Sthir: farak (kg) bhitra</label><input id="wb_tol" type="number" value="${c.tolKg}"></div>
+      <div class="field"><label>Sthir: samay (ms)</label><input id="wb_ms" type="number" value="${c.stableMs}"></div>
+    </div>
+    <label style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><input type="checkbox" id="wb_auto" ${c.auto?'checked':''}> Chhito Entry ma gaadi chhanepachhi sthir taul aafai Total ma bharne</label>
+    <div class="field"><label>Yo laptop ko naam (log ma dekhine)</label><input id="wb_dev" value="${escHtml(c.device||'Landfill laptop')}"></div>
+    <button class="btn btn-sm btn-primary" onclick="wbSaveSettings()">💾 Setting save (feri jodcha)</button>
+    <div class="hint mt8">Indicator le pathaeko pachhillo frame (padhieko text):</div>
+    <pre id="wb_frames" style="background:#111;color:#9f9;padding:8px;border-radius:8px;max-height:180px;overflow:auto;font-size:11px;white-space:pre-wrap"></pre>
+    <div class="hint">Raw bytes (hex):</div>
+    <pre id="wb_raw" style="background:#111;color:#ccc;padding:8px;border-radius:8px;max-height:120px;overflow:auto;font-size:11px;white-space:pre-wrap"></pre>
+  </details>`;
+}
+async function wbSaveSettings(){
+  const g = id => document.getElementById(id);
+  wbSaveCfg({baudRate:+g('wb_baud').value, dataBits:+g('wb_bits').value, parity:g('wb_par').value, stopBits:+g('wb_stop').value,
+             minKg:Math.max(50,+g('wb_min').value||300), tolKg:Math.max(0,+g('wb_tol').value||20), stableMs:Math.max(500,+g('wb_ms').value||1500),
+             auto:g('wb_auto').checked, device:g('wb_dev').value.trim()});
+  const was = WB.connected;
+  if (was){ await wbDisconnect(); await wbConnect(false); }
+  showToast('⚙ Weighbridge setting save bhayo','ok'); refreshCurrentPage();
+}
+// Log ↔ khep milan: wb_ev le sidhai, natra samay (±20 min) + taul najik
+function wbMatch(logs, lf){
+  const used = new Set(), out = {noEntry:[], diff:[], manual:[]};
+  const tol = wbCfg().tolKg*2;
+  lf.forEach(r=>{ if (r.total_src!=='wb') out.manual.push(r); });
+  const rest = [];
+  // 1) sidhai jodieko (wb_ev / landfill_id)
+  logs.forEach(l=>{
+    const r = lf.find(x=>x.wb_ev===l.id) || (l.landfill_id ? lf.find(x=>x.id===l.landfill_id) : null);
+    if (r){ used.add(r.id); if (Math.abs((+r.total_wt||0)-(+l.weight||0)) > tol) out.diff.push({r, l}); }
+    else rest.push(l);
+  });
+  // 2) baki: samay (±20 min) + taul najik — weighbridge bata linked nabhaeka khep sanga matra
+  rest.forEach(l=>{
+    const t = new Date(l.at).getTime();
+    const cand = lf.filter(x=>!used.has(x.id) && !x.wb_ev && x.entry_time).map(x=>{
+      const [h,m] = String(x.entry_time).split(':').map(Number); const d = new Date(l.at); d.setHours(h,m||0,0,0);
+      return {x, dt: Math.abs(d.getTime()-t), dw: Math.abs((+x.total_wt||0)-(+l.weight||0))};
+    }).filter(o=>o.dt <= 20*60000).sort((a,b)=>(a.dw-b.dw) || (a.dt-b.dt));
+    const r = cand.length ? cand[0].x : null;
+    if (!r){ out.noEntry.push(l); return; }
+    used.add(r.id);
+    if (Math.abs((+r.total_wt||0) - (+l.weight||0)) > tol) out.diff.push({r, l});
+  });
+  return out;
+}
+// ?wb=1 — login nagari pani technician le jodera jaanch garna (data server ma jaadaina)
+function wbStandaloneCheck(){
+  try{ if (!/[?&#]wb=1\b/.test(location.search+location.hash)) return; }catch(e){ return; }
+  if (document.getElementById('wb_standalone')) return;
+  const d = document.createElement('div');
+  d.id = 'wb_standalone';
+  d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#f4f6f8;overflow:auto;padding:16px;font-family:system-ui';
+  d.innerHTML = `<div style="max-width:720px;margin:0 auto">
+    <h2>⚖ Weighbridge jaanch (login bina)</h2>
+    <div class="card" style="text-align:center">${wbPillHtml(true)}<div class="hint" id="wb_status"></div>
+      <div class="flex gap8 mt8" style="justify-content:center"><button class="btn btn-primary" onclick="wbConnect(true)">🔌 Port chhanera jodne</button><button class="btn btn-outline" onclick="wbDisconnect()">⏏ Chhutyaune</button>
+      <button class="btn btn-outline" onclick="document.getElementById('wb_standalone').remove();history.replaceState(null,'',location.pathname)">✕ Band</button></div></div>
+    <div class="card"><div class="field-row">
+      <div class="field"><label>Baud</label><select id="wb_baud">${[1200,2400,4800,9600,19200].map(o=>`<option ${o===wbCfg().baudRate?'selected':''}>${o}</option>`).join('')}</select></div>
+      <div class="field"><label>Bits</label><select id="wb_bits">${[7,8].map(o=>`<option ${o===wbCfg().dataBits?'selected':''}>${o}</option>`).join('')}</select></div>
+      <div class="field"><label>Parity</label><select id="wb_par">${['none','even','odd'].map(o=>`<option ${o===wbCfg().parity?'selected':''}>${o}</option>`).join('')}</select></div>
+      <div class="field"><label>Stop</label><select id="wb_stop">${[1,2].map(o=>`<option ${o===wbCfg().stopBits?'selected':''}>${o}</option>`).join('')}</select></div></div>
+      <button class="btn btn-sm btn-outline" onclick="wbSaveCfg({baudRate:+wb_baud.value,dataBits:+wb_bits.value,parity:wb_par.value,stopBits:+wb_stop.value});wbDisconnect().then(()=>wbConnect(false))">Lagu garne</button></div>
+    <div class="card"><div class="hint">Frame (padhieko):</div><pre id="wb_frames" style="background:#111;color:#9f9;padding:8px;border-radius:8px;max-height:260px;overflow:auto;font-size:12px;white-space:pre-wrap"></pre>
+      <div class="hint">Raw bytes (hex):</div><pre id="wb_raw" style="background:#111;color:#ccc;padding:8px;border-radius:8px;max-height:160px;overflow:auto;font-size:12px;white-space:pre-wrap"></pre></div></div>`;
+  document.body.appendChild(d);
+  wbPaint();
+}
+
 // ═══ LANDFILL WEIGHBRIDGE — Excel (Bill_Of_<Mahina>) kai dhancha ═══
 // Din-anusar sheet: S.N. · Vehicle Type · Vehicle No. · Total Weight ·
 // Empty Weight · Weight of Waste (=Total−Empty) · Entry/Exit Time · Road/Thau
@@ -18180,6 +18488,7 @@ function pageLandfill(){
   if (view==='compost') return lfTabsHtml('compost') + pageCompost();
   if (view==='kabad') return lfTabsHtml('kabad') + pageKabad();
   if (view==='report') return pageLandfillReport();
+  if (view==='wb') return pageWeighbridge();
   const f = window._lfDate || (window._lfDate = bsTodayKey());
   const rows = lfDayRows(f);
   const tot = rows.reduce((s,r)=>s+(+r.waste_wt||0),0);
@@ -18188,7 +18497,7 @@ function pageLandfill(){
   const brj = tot - jit;
   const byType = {}; rows.forEach(r=>{ const k=r.waste_type||'Mix'; byType[k]=(byType[k]||0)+(+r.waste_wt||0); });
   return `
-  <div class="section-head"><h2>🏔 Landfill Site</h2><button class="btn btn-sm btn-outline" onclick="landfillLiveRefresh()" title="Naya khep tanne">🔄 <span id="lf_live_stamp" class="hint">${window._lfLiveAt?('Taja: '+new Date(window._lfLiveAt).toTimeString().slice(0,8)):'Taja garnu'}</span></button></div>
+  <div class="section-head"><h2>🏔 Landfill Site</h2>${wbSupported()?wbPillHtml(false):''}<button class="btn btn-sm btn-outline" onclick="landfillLiveRefresh()" title="Naya khep tanne">🔄 <span id="lf_live_stamp" class="hint">${window._lfLiveAt?('Taja: '+new Date(window._lfLiveAt).toTimeString().slice(0,8)):'Taja garnu'}</span></button></div>
   ${lfTabsHtml('entry')}
   <div class="card" style="padding:10px 12px">
     <div class="field" style="margin-bottom:0"><label>Measurement Date (BS)</label>${bsPickerHtml('lf_filter_date', f)}</div>
@@ -18211,7 +18520,7 @@ function pageLandfill(){
       <thead><tr><th>S.N.</th><th>Type</th><th>Vehicle No.</th><th>Total (Kg)</th><th>Empty (Kg)</th><th>Waste (Kg)</th><th>Entry</th><th>Exit</th><th>Road/Thau</th><th>Waste Type</th><th>Remark</th><th></th></tr></thead>
       <tbody>${rows.map((r,i)=>`<tr>
         <td>${i+1}</td><td>${escHtml(lfTypeShort(r.vehicle_type))}</td><td><b>${escHtml(r.vehicle||'')}</b></td>
-        <td>${fmtKg(r.total_wt)}</td><td>${fmtKg(r.empty_wt)}</td><td style="color:var(--g2);font-weight:800">${fmtKg(r.waste_wt)}</td>
+        <td>${fmtKg(r.total_wt)} ${r.total_src==='wb'?'<span title="Weighbridge bata aafai" style="color:var(--g2)">⚖</span>':(r.total_src==='manual'?'<span title="Haat le lekheko" style="color:var(--y)">✋</span>':'')}</td><td>${fmtKg(r.empty_wt)}${r.empty_src==='wb'?' <span style="color:var(--g2)">⚖</span>':''}</td><td style="color:var(--g2);font-weight:800">${fmtKg(r.waste_wt)}</td>
         <td>${escHtml(lfFmt12(r.entry_time))}</td><td>${r.exit_time ? escHtml(lfFmt12(r.exit_time)) : '<b style="color:var(--a1)">⏳ baki</b>'}</td>
         <td style="white-space:normal;min-width:120px">${escHtml(roadDisp(r.road||''))}</td>
         <td>${escHtml(r.waste_type||'Mix')}</td>
@@ -18310,7 +18619,7 @@ function openLandfillForm(id){
   const last = window._lfLastSrc || null;
   window._lfSheet = {
     id: id || null, saved: 0,
-    rows: rec ? [{vehicle: rec.vehicle||'', vtype: rec.vehicle_type||'', total: rec.total_wt??'', empty: rec.empty_wt??'', entry: rec.entry_time||'', exit: rec.exit_time||'', entryAP: lf12(rec.entry_time).ap || lfNowAP(), exitAP: lf12(rec.exit_time).ap || lf12(rec.entry_time).ap || lfNowAP(), source: rec.source||'Birgunj', ward: rec.ward||'', road: rec.road||'', roadAuto:false, remark: rec.remark||'', waste_type: rec.waste_type||'Mix', wtAuto:false}]
+    rows: rec ? [{total_src: rec.total_src||'', empty_src: rec.empty_src||'', wb_at: rec.wb_at||null, wb_ev: rec.wb_ev||null, vehicle: rec.vehicle||'', vtype: rec.vehicle_type||'', total: rec.total_wt??'', empty: rec.empty_wt??'', entry: rec.entry_time||'', exit: rec.exit_time||'', entryAP: lf12(rec.entry_time).ap || lfNowAP(), exitAP: lf12(rec.exit_time).ap || lf12(rec.entry_time).ap || lfNowAP(), source: rec.source||'Birgunj', ward: rec.ward||'', road: rec.road||'', roadAuto:false, remark: rec.remark||'', waste_type: rec.waste_type||'Mix', wtAuto:false}]
                : [_lfBlankRow(last)]
   };
   const date = rec?.date_bs || window._lfDate || bsTodayKey();
@@ -18333,6 +18642,7 @@ function openLandfillForm(id){
       <button class="btn btn-outline" onclick="closeModal()">${id?t('cancel'):'Sakiyo'}</button>
     </div>`;
   openModal(id ? '✏ Khep Edit' : '⚡ Weighbridge — Chhito Entry', body);
+  try{ if (wbSupported()){ const mb = document.getElementById('modalB'); if (mb){ const d = document.createElement('div'); d.style.cssText='text-align:center;margin-bottom:8px'; d.innerHTML = wbPillHtml(true); mb.prepend(d); } wbAutoConnect(); } }catch(e){}
   lfSheetRender();
   setTimeout(()=>{ try{ document.getElementById('lfs_v_0').focus(); }catch(e){} }, 60);
 }
@@ -18376,8 +18686,10 @@ function lfSheetRowHtml(r, i){
     ${needType ? `<div class="field" style="margin-bottom:6px"><label style="font-size:11px">${brj?'<span style="color:var(--r)">⚠ Yo number Birgunj ko Hoist Truck/Tractor list ma chhaina</span>':'Vehicle Type (bahira ko gaadi)'}</label>
       <select onchange="lfSheetSet(${i},'vtype',this.value)"><option value="">— chhannu —</option>${LF_VEHICLE_TYPES.map(t2=>`<option ${r.vtype===t2?'selected':''}>${t2}</option>`).join('')}</select></div>` : ''}
     <div class="field-row" style="margin-bottom:6px">
-      <div class="field" style="margin-bottom:0"><label style="font-size:11px">Total Weight (Kg)</label><input ${k('t')} type="number" inputmode="numeric" min="0" step="1" value="${r.total}" oninput="lfSheetSet(${i},'total',this.value)"></div>
-      <div class="field" style="margin-bottom:0"><label style="font-size:11px">Empty (Kg)</label><input ${k('e')} type="number" inputmode="numeric" min="0" step="1" value="${r.empty}" oninput="lfSheetSet(${i},'empty',this.value)"></div>
+      <div class="field" style="margin-bottom:0"><label style="font-size:11px">Total Weight (Kg) ${r.total_src==='wb'?'<span class="badge badge-green" style="font-size:9px">⚖ weighbridge</span>':(r.total_src==='manual'&&r.total!==''?'<span class="badge badge-amber" style="font-size:9px">✋ haat</span>':'')}</label><input ${k('t')} type="number" inputmode="numeric" min="0" step="1" value="${r.total}" oninput="lfSheetSet(${i},'total',this.value)">
+        ${wbSupported()&&WB.connected?`<button type="button" class="btn btn-sm btn-primary mt8" style="width:100%" data-wbbtn onclick="wbTakeInto(${i},'total')">⚖</button>`:''}</div>
+      <div class="field" style="margin-bottom:0"><label style="font-size:11px">Empty (Kg) ${r.empty_src==='wb'?'<span class="badge badge-green" style="font-size:9px">⚖</span>':''}</label><input ${k('e')} type="number" inputmode="numeric" min="0" step="1" value="${r.empty}" oninput="lfSheetSet(${i},'empty',this.value)">
+        ${wbSupported()&&WB.connected?`<button type="button" class="btn btn-sm btn-outline mt8" style="width:100%" data-wbbtn onclick="wbTakeInto(${i},'empty')">⚖</button>`:''}</div>
       <div class="field" style="margin-bottom:0"><label style="font-size:11px">Waste (Kg)</label><div class="readonly-box" id="lfs_w_${i}" style="font-weight:800;color:${bad?'var(--r)':'var(--g2)'}">${bad?'Total &lt; Khali!':(waste===''?'—':fmtKg(waste))}</div></div>
     </div>
     <div class="field-row" style="margin-bottom:6px">
@@ -18410,6 +18722,7 @@ function lfSheetRenderRow(i){
   const el = document.getElementById('lfs_row_'+i);
   if (el) el.innerHTML = lfSheetRowHtml(window._lfSheet.rows[i], i);
   lfSheetTotals();
+  try{ wbPaint(); }catch(e){}
 }
 function lfSheetTotals(){
   const el = document.getElementById('lf_sheet_total'); if (!el || !window._lfSheet) return;
@@ -18498,6 +18811,8 @@ window.lfSheetSet = function(i, field, value, rerender){
   r[field] = value;
   if (field==='road') r.roadAuto = false;
   if (field==='waste_type') r.wtAuto = false;
+  if (field==='total'){ r.total_src = 'manual'; r.wb_ev = null; }
+  if (field==='empty') r.empty_src = 'manual';
   if (field==='source'){ window._lfLastSrc = {source:value, ward:r.ward}; if (value!=='Birgunj') r.ward=''; }
   if (rerender) { lfSheetRenderRow(i); return; }
   if (field==='total' || field==='empty'){
@@ -18568,7 +18883,9 @@ async function saveLandfill(next){
       total_wt: total, empty_wt: empty, waste_wt: Math.max(0,total-empty),
       source: r.source || 'Birgunj', ward: r.source==='Birgunj' ? (r.ward||'') : '',
       entry_time: r.entry||'', exit_time: r.exit||'',
-      road: r.road||'', waste_type: r.waste_type || 'Mix', remark: lfRemarkOf(r), entered_by: CURRENT_USER?.username||''
+      road: r.road||'', waste_type: r.waste_type || 'Mix', remark: lfRemarkOf(r), entered_by: CURRENT_USER?.username||'',
+      total_src: r.total_src || 'manual', empty_src: r.empty_src || (v && String(v.empty_weight)===String(r.empty) ? 'vehicle' : 'manual'),
+      wb_at: r.total_src==='wb' ? (r.wb_at || null) : null, wb_ev: r.total_src==='wb' ? (r.wb_ev || null) : null
     }});
   });
   if (errs.length){ showToast('⚠ '+errs[0],'err'); return; }
@@ -18578,7 +18895,9 @@ async function saveLandfill(next){
   try{
     const jobs = [];
     if (sh.id) jobs.push(dbUpdate('nk_landfill', sh.id, out[0].row));
-    else for (const o of out){ o.row.created_at = new Date().toISOString(); jobs.push(dbInsert('nk_landfill', o.row)); }
+    else for (const o of out){ o.row.created_at = new Date().toISOString(); jobs.push(dbInsert('nk_landfill', o.row).then(saved=>{
+      try{ if (o.row.wb_ev){ (WB._linkFor = WB._linkFor || {})[o.row.wb_ev] = saved.id; const lg = liveRows('nk_wb_log').find(x=>x.id===o.row.wb_ev); if (lg) return dbUpdate('nk_wb_log', lg.id, {landfill_id: saved.id}); } }catch(e){}
+    })); }
     for (const o of out){ if (o.v && (+o.v.empty_weight||0)!==o.row.empty_wt){ o.v.empty_weight = o.row.empty_wt; jobs.push(dbUpdate('nk_vehicles', o.v.id, {empty_weight: o.row.empty_wt})); } }
     await Promise.race([Promise.all(jobs), new Promise(r=>setTimeout(r, 4000))]);
   } finally { window._lfSaving = false; }
@@ -18627,7 +18946,7 @@ function pageLandfillReport(){
   const mOpts = []; for (let y2=ty; y2>=ty-1; y2--) for (let m2=12; m2>=1; m2--) mOpts.push(`${y2}-${String(m2).padStart(2,'0')}`);
   const [yy, mm] = mKey.split('-').map(Number);
   return `
-  <div class="section-head"><h2>🏔 Landfill Site</h2><button class="btn btn-sm btn-outline" onclick="landfillLiveRefresh()" title="Naya khep tanne">🔄 <span id="lf_live_stamp" class="hint">${window._lfLiveAt?('Taja: '+new Date(window._lfLiveAt).toTimeString().slice(0,8)):'Taja garnu'}</span></button></div>
+  <div class="section-head"><h2>🏔 Landfill Site</h2>${wbSupported()?wbPillHtml(false):''}<button class="btn btn-sm btn-outline" onclick="landfillLiveRefresh()" title="Naya khep tanne">🔄 <span id="lf_live_stamp" class="hint">${window._lfLiveAt?('Taja: '+new Date(window._lfLiveAt).toTimeString().slice(0,8)):'Taja garnu'}</span></button></div>
   ${lfTabsHtml('report')}
   <div class="card" style="padding:10px 12px">
     <div class="field" style="margin-bottom:0"><label>Mahina</label>
@@ -23360,6 +23679,7 @@ async function initApp(){
   });
 }
 function enterApp(){
+  setTimeout(()=>{ try{ if (canAccess('landfill')) wbAutoConnect(); }catch(e){} }, 2500);
   document.getElementById('loginScreen').style.display='none';
   document.getElementById('app').classList.add('show');
   buildNavbar();
