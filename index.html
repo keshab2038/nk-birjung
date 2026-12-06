@@ -3673,7 +3673,7 @@ const PULL_SOURCE = { 'nk_purchase': 'nk_purchase_lite', 'nk_users': 'nk_users_l
 // Samasya: kunai device ma app ghanta-ghanta kholirakhda PURANO build nai
 // chalirahanthyo — naya feature (jastai Petrol, rate Edit button) dekhinnathyo.
 // Ab app le server ko index.html ko version herera "naya version aayo" bhancha.
-const APP_BUILD = '20261206-1800';
+const APP_BUILD = '20261206-1830';
 // Party lai gareko bhuktani (aanshik/peski) — bill sanga sidhai najodine rakam
 if (typeof TABLES !== 'undefined' && !TABLES.includes('nk_party_payment')) TABLES.push('nk_party_payment');
 if (typeof TABLES !== 'undefined' && !TABLES.includes('nk_bank_recon')) TABLES.push('nk_bank_recon');
@@ -18110,7 +18110,7 @@ function lfTabsHtml(active){
 // Indicator ko format thaha nabhae pani chalne: CR/LF/STX/ETX le frame chhutyaune,
 // parity bit hataune, "=" (ulto ank) format, kg/t, sign — sabai bujhne.
 const WB_CFG_KEY = 'nk_wb_cfg';
-const WB_DEFAULT = {baudRate:4800, dataBits:8, parity:'none', stopBits:1, minKg:300, tolKg:20, stableMs:1500, auto:true, reverse:'auto', field:'largest'};
+const WB_DEFAULT = {baudRate:4800, dataBits:8, parity:'none', stopBits:1, minKg:300, tolKg:20, stableMs:1500, auto:true, reverse:'auto', field:'largest', device:'Landfill laptop'};
 const WB = {port:null, reader:null, connected:false, connecting:false, buf:'', raw:[], frames:[], hist:[],
   kg:null, stable:false, stableKg:null, lastAt:0, ev:null, lastEvKg:null, belowSince:0, listeners:new Set(), err:'', fmt:''};
 function wbCfg(){ try{ return {...WB_DEFAULT, ...(JSON.parse(localStorage.getItem(WB_CFG_KEY)||'{}')||{})}; }catch(e){ return {...WB_DEFAULT}; } }
@@ -18213,7 +18213,9 @@ function _wbFrame(s){
 function _wbEvent(now, cfg){
   const kg = WB.kg;
   if (WB.ev){
-    if (WB.stable && kg >= cfg.minKg){ WB.ev.kg = kg; WB.ev.lastStable = now; if (kg > WB.ev.max) WB.ev.max = kg; }
+    // Gaadi orlinda (aadha chakka platform ma) pani sthir dekhina sakcha — sabai bhanda THULO sthir taul nai gaadi ko pura taul
+    if (WB.stable && kg >= cfg.minKg){ if (kg > WB.ev.kg) WB.ev.kg = kg; WB.ev.lastStable = now; }
+    if (kg > WB.ev.max) WB.ev.max = kg;
     if (kg < cfg.minKg){
       if (!WB.belowSince) WB.belowSince = now;
       if (now - WB.belowSince > 2500){ const ev = WB.ev; WB.ev = null; WB.belowSince = 0; ev.off_at = new Date(now).toISOString(); _wbEventDone(ev); }
@@ -18231,7 +18233,77 @@ async function _wbEventDone(ev){
                device: (wbCfg().device || ''), entered_by: CURRENT_USER?.username || '', created_at: new Date().toISOString(),
                landfill_id: WB._linkFor && WB._linkFor[ev.id] || null};
   try{ if (CURRENT_USER && canAccess('landfill')) await dbInsert('nk_wb_log', row); }catch(e){}
+  try{ await wbBackupAppend(row); }catch(e){}
   _wbEmit();
+}
+// ── 💾 LAPTOP MA PANI SAVE: ek choti folder chhanepachhi har taul mahina-anusar CSV ma thapindai jancha
+//    (internet nabhae pani, server bahek laptop ma ni praman). Chrome/Edge File System Access.
+const WB_IDB = 'nk_wb_fs';
+function _wbIdb(){ return new Promise((res,rej)=>{ const r = indexedDB.open(WB_IDB,1); r.onupgradeneeded = ()=>r.result.createObjectStore('h'); r.onsuccess = ()=>res(r.result); r.onerror = ()=>rej(r.error); }); }
+async function _wbIdbGet(k){ const db = await _wbIdb(); return new Promise(res=>{ const q = db.transaction('h').objectStore('h').get(k); q.onsuccess = ()=>res(q.result||null); q.onerror = ()=>res(null); }); }
+async function _wbIdbSet(k,v){ const db = await _wbIdb(); return new Promise(res=>{ const t = db.transaction('h','readwrite'); t.objectStore('h').put(v,k); t.oncomplete = ()=>res(true); t.onerror = ()=>res(false); }); }
+function wbFsSupported(){ return typeof window.showDirectoryPicker === 'function'; }
+async function wbBackupPick(){
+  if (!wbFsSupported()){ showToast('Yo browser ma folder ma save mildaina — Chrome/Edge prayog garnu','err'); return; }
+  try{
+    const dir = await window.showDirectoryPicker({id:'nk-weighbridge', mode:'readwrite', startIn:'documents'});
+    await _wbIdbSet('dir', dir); WB.fsDir = dir; WB.fsOk = true;
+    // aaja samma ka server log pani ekchoti lekhidine
+    const n = await wbBackupWriteAll();
+    showToast(`💾 Laptop ko "${dir.name}" folder ma save hune bhayo (${n} taul lekhiyo)`,'ok');
+  }catch(e){ if (!/abort/i.test(String(e&&e.name||e))) showToast('⚠ Folder chhanina: '+String(e&&e.message||e).slice(0,80),'err'); }
+  _wbEmit(); try{ refreshCurrentPage(); }catch(e){}
+}
+async function _wbDir(ask){
+  let dir = WB.fsDir || await _wbIdbGet('dir'); if (!dir) return null;
+  WB.fsDir = dir;
+  let p = await dir.queryPermission({mode:'readwrite'});
+  if (p!=='granted' && ask) p = await dir.requestPermission({mode:'readwrite'});
+  WB.fsOk = p==='granted';
+  return WB.fsOk ? dir : null;
+}
+const WB_CSV_HEAD = 'Miti (BS),Samay,Taul (kg),Sabai bhanda badhi (kg),Orlyo,Khep ID,Laptop,Entry garne,Log ID\n';
+function _wbCsvLine(r){
+  const t = d => d ? new Date(d).toTimeString().slice(0,8) : '';
+  return [r.date_bs, t(r.at), r.weight, r.max_weight, t(r.off_at), r.landfill_id||'', r.device||'', r.entered_by||'', r.id].map(v=>{ const x = String(v??''); return /[",\n]/.test(x) ? '"'+x.replace(/"/g,'""')+'"' : x; }).join(',')+'\n';
+}
+async function wbBackupAppend(row){
+  const dir = await _wbDir(false); if (!dir) return false;
+  const name = 'weighbridge-' + String(row.date_bs||'').slice(0,7) + '.csv';
+  const fh = await dir.getFileHandle(name, {create:true});
+  const f = await fh.getFile();
+  const w = await fh.createWritable({keepExistingData:true});
+  if (f.size===0) await w.write({type:'write', position:0, data:'\ufeff'+WB_CSV_HEAD});
+  await w.write({type:'write', position: f.size===0 ? new Blob(['\ufeff'+WB_CSV_HEAD]).size : f.size, data:_wbCsvLine(row)});
+  await w.close();
+  WB.fsLast = new Date().toISOString();
+  return true;
+}
+// Server ma bhaeka sabai log mahina-anusar file ma (pura lekhne — dohoryaudaina)
+async function wbBackupWriteAll(){
+  const dir = await _wbDir(true); if (!dir) return 0;
+  const by = {};
+  liveRows('nk_wb_log').forEach(r=>{ const k = String(r.date_bs||'').slice(0,7); (by[k]=by[k]||[]).push(r); });
+  let n = 0;
+  for (const k of Object.keys(by)){
+    const rows = by[k].sort((a,b)=>String(a.at).localeCompare(String(b.at)));
+    const fh = await dir.getFileHandle('weighbridge-'+k+'.csv', {create:true});
+    const w = await fh.createWritable();
+    await w.write('\ufeff'+WB_CSV_HEAD+rows.map(_wbCsvLine).join(''));
+    await w.close(); n += rows.length;
+  }
+  WB.fsLast = new Date().toISOString();
+  return n;
+}
+// Excel (CSV) download — miti dekhi miti samma
+function wbExportCsv(){
+  const a = bsPickerKey('wb_from'), b = bsPickerKey('wb_to');
+  const rows = liveRows('nk_wb_log').filter(r=>r.date_bs>=a && r.date_bs<=b).sort((x,y)=>String(x.at).localeCompare(String(y.at)));
+  if (!rows.length){ showToast('Yo miti ma weighbridge log chhaina','err'); return; }
+  const lf = new Map(liveRows('nk_landfill').map(r=>[r.id, r]));
+  const lines = rows.map(r=>{ const k = lf.get(r.landfill_id); return _wbCsvLine(r).trim() + ',' + (k ? `${k.vehicle} (${k.total_wt} kg)` : 'entry jodieko chhaina'); });
+  const blob = new Blob(['\ufeff'+WB_CSV_HEAD.trim()+',Khep\n'+lines.join('\n')], {type:'text/csv;charset=utf-8'});
+  const u = URL.createObjectURL(blob); const el = document.createElement('a'); el.href = u; el.download = `weighbridge-log-${a}_to_${b}.csv`; document.body.appendChild(el); el.click(); el.remove(); setTimeout(()=>URL.revokeObjectURL(u), 3000);
 }
 function wbLiveKg(){ return (WB.connected && WB.kg!=null && Date.now()-WB.lastAt < 4000) ? WB.kg : null; }
 function wbStableKg(){ const k = wbLiveKg(); return (k!=null && WB.stable) ? k : null; }
@@ -18298,6 +18370,7 @@ window.wbTakeInto = function(i, field, ev){
 };
 // ── ⚖ Weighbridge tab: jodne, setting, raw data, aajako log milan ──
 function pageWeighbridge(){
+  if (wbFsSupported() && !WB._fsChecked){ WB._fsChecked = true; _wbDir(false).then(()=>{ if (CUR_PAGE==='landfill' && window._lfView==='wb') refreshCurrentPage(); }).catch(()=>{}); }
   const c = wbCfg(), dk = window._wbDate || bsTodayKey();
   const logs = liveRows('nk_wb_log').filter(x=>x.date_bs===dk).sort((a,b)=>String(b.at).localeCompare(String(a.at)));
   const lf = lfDayRows(dk);
@@ -18330,6 +18403,20 @@ function pageWeighbridge(){
       ${M.diff.map(x=>`<div class="flex-between" style="font-size:13px;padding:4px 0;border-bottom:1px dashed var(--s4)"><span>${escHtml(x.r.vehicle)} · ${escHtml(lfFmt12(x.r.entry_time)||'')}</span><span>App <b>${fmtKg(x.r.total_wt)}</b> · Weighbridge <b>${fmtKg(x.l.weight)}</b></span></div>`).join('')}` : ''}
     ${(!M.noEntry.length && !M.diff.length && logs.length) ? `<div class="hint" style="color:var(--g2)">✅ Sabai taul app ko khep sanga milyo</div>` : ''}
     ${!logs.length ? `<div class="hint">Yo din weighbridge log chhaina (laptop ma app jodieko thiyena hola)</div>` : ''}
+  </div>
+  <div class="card">
+    <div class="card-title">💾 Taul ko Record — kahilyai nabharine</div>
+    <div class="hint mb8">Weighbridge machine ko memory bhariye pani yaha ko record rokidaina: har taul <b>server</b> ma ra (folder chhane) <b>yo laptop</b> ko folder ma mahina-anusar Excel (CSV) file ma thapindai jancha.</div>
+    ${wbFsSupported() ? (WB.fsDir && WB.fsOk
+        ? `<div style="color:var(--g2);font-weight:700">✅ Laptop folder: "${escHtml(WB.fsDir.name)}" — weighbridge-YYYY-MM.csv ${WB.fsLast?('· pachhillo '+escHtml(new Date(WB.fsLast).toTimeString().slice(0,5))):''}</div>
+           <div class="flex gap8 mt8" style="flex-wrap:wrap"><button class="btn btn-sm btn-outline" onclick="wbBackupWriteAll().then(n=>showToast('💾 '+n+' taul file ma lekhiyo','ok'))">🔄 Sabai feri lekhne</button><button class="btn btn-sm btn-outline" onclick="wbBackupPick()">📁 Arko folder</button></div>`
+        : `<button class="btn btn-sm btn-primary" onclick="${WB.fsDir?'_wbDir(true).then(()=>refreshCurrentPage())':'wbBackupPick()'}">📁 ${WB.fsDir?'Folder ma lekhna anumati dine':'Laptop ma save garne folder chhanne'}</button>`)
+      : '<div class="hint">Folder ma aafai save garna laptop ma Chrome/Edge chahincha — tala bata Excel download garna milcha.</div>'}
+    <div class="field-row mt8">
+      <div class="field" style="margin-bottom:0"><label>Dekhi</label>${bsPickerHtml('wb_from', String(dk).slice(0,7)+'-01')}</div>
+      <div class="field" style="margin-bottom:0"><label>Samma</label>${bsPickerHtml('wb_to', dk)}</div>
+    </div>
+    <button class="btn btn-sm btn-outline mt8" onclick="wbExportCsv()">⬇ Weighbridge Log Excel (CSV)</button>
   </div>
   <details class="card"><summary style="font-weight:700;cursor:pointer">⚙ Setting ra Jaanch (technician)</summary>
     <div class="field-row mt8">
