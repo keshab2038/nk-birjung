@@ -3673,7 +3673,7 @@ const PULL_SOURCE = { 'nk_purchase': 'nk_purchase_lite', 'nk_users': 'nk_users_l
 // Samasya: kunai device ma app ghanta-ghanta kholirakhda PURANO build nai
 // chalirahanthyo — naya feature (jastai Petrol, rate Edit button) dekhinnathyo.
 // Ab app le server ko index.html ko version herera "naya version aayo" bhancha.
-const APP_BUILD = '20261206-1730';
+const APP_BUILD = '20261206-1800';
 // Party lai gareko bhuktani (aanshik/peski) — bill sanga sidhai najodine rakam
 if (typeof TABLES !== 'undefined' && !TABLES.includes('nk_party_payment')) TABLES.push('nk_party_payment');
 if (typeof TABLES !== 'undefined' && !TABLES.includes('nk_bank_recon')) TABLES.push('nk_bank_recon');
@@ -18110,7 +18110,7 @@ function lfTabsHtml(active){
 // Indicator ko format thaha nabhae pani chalne: CR/LF/STX/ETX le frame chhutyaune,
 // parity bit hataune, "=" (ulto ank) format, kg/t, sign — sabai bujhne.
 const WB_CFG_KEY = 'nk_wb_cfg';
-const WB_DEFAULT = {baudRate:4800, dataBits:8, parity:'none', stopBits:1, minKg:300, tolKg:20, stableMs:1500, auto:true, reverse:'auto'};
+const WB_DEFAULT = {baudRate:4800, dataBits:8, parity:'none', stopBits:1, minKg:300, tolKg:20, stableMs:1500, auto:true, reverse:'auto', field:'largest'};
 const WB = {port:null, reader:null, connected:false, connecting:false, buf:'', raw:[], frames:[], hist:[],
   kg:null, stable:false, stableKg:null, lastAt:0, ev:null, lastEvKg:null, belowSince:0, listeners:new Set(), err:'', fmt:''};
 function wbCfg(){ try{ return {...WB_DEFAULT, ...(JSON.parse(localStorage.getItem(WB_CFG_KEY)||'{}')||{})}; }catch(e){ return {...WB_DEFAULT}; } }
@@ -18184,8 +18184,13 @@ function wbParseFrame(s, cfg){
   if (cfg.reverse===true || (cfg.reverse==='auto' && /^=/.test(t))){ t = t.replace(/^=/,'').split('').reverse().join(''); rev = true; }
   const ms = [...t.matchAll(/([-+]?)\s*(\d+(?:\.\d+)?)/g)];
   if (!ms.length) return null;
-  const m = ms[ms.length-1];
-  let v = parseFloat(m[2]); if (m[1]==='-') v = -v;
+  // Birgunj landfill indicator (COM3, 4800 8N1): STX STX " 0     0" — dui field aaucha.
+  // Status/sanket field sano (0-9) hunchha, taul thulo — 'largest' le sadhai taul linchha.
+  const vals = ms.map(m=>({m, v: parseFloat(m[2]) * (m[1]==='-'?-1:1)}));
+  const pick = cfg.field==='first' ? vals[0] : cfg.field==='last' ? vals[vals.length-1]
+             : vals.reduce((a,b)=>Math.abs(b.v)>Math.abs(a.v)?b:a, vals[vals.length-1]);
+  const m = pick.m;
+  let v = pick.v;
   if (!isFinite(v)) return null;
   if (/\d\s*t\b/i.test(t) && !/kg/i.test(t)) v = v*1000;      // tonne → kg
   return {kg: Math.round(v), motion, rev, text: s};
@@ -18338,6 +18343,7 @@ function pageWeighbridge(){
       <div class="field"><label>Sthir: farak (kg) bhitra</label><input id="wb_tol" type="number" value="${c.tolKg}"></div>
       <div class="field"><label>Sthir: samay (ms)</label><input id="wb_ms" type="number" value="${c.stableMs}"></div>
     </div>
+    <div class="field"><label>Frame ma dherai number bhae kun taul</label>${sel('wb_field',['largest','last','first'],c.field||'largest')}</div>
     <label style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><input type="checkbox" id="wb_auto" ${c.auto?'checked':''}> Chhito Entry ma gaadi chhanepachhi sthir taul aafai Total ma bharne</label>
     <div class="field"><label>Yo laptop ko naam (log ma dekhine)</label><input id="wb_dev" value="${escHtml(c.device||'Landfill laptop')}"></div>
     <button class="btn btn-sm btn-primary" onclick="wbSaveSettings()">💾 Setting save (feri jodcha)</button>
@@ -18351,7 +18357,7 @@ async function wbSaveSettings(){
   const g = id => document.getElementById(id);
   wbSaveCfg({baudRate:+g('wb_baud').value, dataBits:+g('wb_bits').value, parity:g('wb_par').value, stopBits:+g('wb_stop').value,
              minKg:Math.max(50,+g('wb_min').value||300), tolKg:Math.max(0,+g('wb_tol').value||20), stableMs:Math.max(500,+g('wb_ms').value||1500),
-             auto:g('wb_auto').checked, device:g('wb_dev').value.trim()});
+             auto:g('wb_auto').checked, device:g('wb_dev').value.trim(), field:g('wb_field').value});
   const was = WB.connected;
   if (was){ await wbDisconnect(); await wbConnect(false); }
   showToast('⚙ Weighbridge setting save bhayo','ok'); refreshCurrentPage();
