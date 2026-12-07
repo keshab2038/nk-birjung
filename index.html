@@ -2741,7 +2741,9 @@ function bsPickerKey(id){
   if (!y||!m||!d) return bsTodayKey();
   return bsKey(+y.value, +m.value, +d.value);
 }
-function bsPickerHtml(id, presetKey){
+function bsPickerHtml(id, presetKey, onPick){
+  // onPick: global function ko naam — miti feriyepachhi aafai chalcha (Herne thichnu napare)
+  try{ window._bsOnPick = window._bsOnPick || {}; if (onPick) window._bsOnPick[id] = onPick; else delete window._bsOnPick[id]; }catch(e){}
   const t = presetKey ? parseBsKey(presetKey) : todayBS();
   const years = Object.keys(BSD).map(Number).sort();
   let yOpts = years.map(y=>`<option value="${y}" ${y===t.y?'selected':''}>${y}</option>`).join('');
@@ -2780,6 +2782,7 @@ function refreshBsDayLabel(id){
     disp.style.fontWeight = k > mx ? '800' : '';
     if (k > mx) disp.textContent += '  ⛔ Bhabishya ko miti! (aaja ' + nkKeyLabel(mx) + ') — mahina/gate milaunu';
   }
+  try{ const cb = (window._bsOnPick||{})[id]; if (cb && typeof window[cb]==='function') setTimeout(()=>window[cb](bsKey(y,m,d), id), 0); }catch(e){}
 }
 // ═══ BHABISHYA (FUTURE) MITI ROKNE ═══════════════════════════════════════
 // Kaam bhaeko din ko entry (landfill, trip, fuel, kharcha, daily work...) aaja
@@ -3673,7 +3676,7 @@ const PULL_SOURCE = { 'nk_purchase': 'nk_purchase_lite', 'nk_users': 'nk_users_l
 // Samasya: kunai device ma app ghanta-ghanta kholirakhda PURANO build nai
 // chalirahanthyo — naya feature (jastai Petrol, rate Edit button) dekhinnathyo.
 // Ab app le server ko index.html ko version herera "naya version aayo" bhancha.
-const APP_BUILD = '20261206-1830';
+const APP_BUILD = '20261207-1000';
 // Party lai gareko bhuktani (aanshik/peski) — bill sanga sidhai najodine rakam
 if (typeof TABLES !== 'undefined' && !TABLES.includes('nk_party_payment')) TABLES.push('nk_party_payment');
 if (typeof TABLES !== 'undefined' && !TABLES.includes('nk_bank_recon')) TABLES.push('nk_bank_recon');
@@ -5631,10 +5634,13 @@ function dashLandfillCardHtml(todayKey){
   const diff = yKg ? Math.round((tot - yKg) / yKg * 100) : null;
   const last = day.slice().sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||''))).slice(0,5);
   const go = `window._lfView='entry';window._lfDate=bsTodayKey();gotoPage('landfill')`;
+  const ld = !day.length ? lfLastDataDate(lfShiftKey(todayKey,-1)) : '';
+  const ldRows = ld ? all.filter(r=>r.date_bs===ld) : [];
   return `<div class="card">
     <div class="flex-between mb8"><div class="card-title" style="margin-bottom:0">🏔 Landfill Site — Aaja</div>
       <div class="flex gap8"><button class="btn btn-sm btn-primary" onclick="${go};setTimeout(()=>{ try{ openLandfillForm(); }catch(e){} }, 150)">⚡ Entry</button>
       <button class="btn btn-sm btn-outline" onclick="window._lfView='report';window._lfMonth=bsTodayKey().slice(0,7);gotoPage('landfill')">📊 Report</button></div></div>
+    ${ld ? `<div class="hint mb8" style="cursor:pointer" onclick="window._lfView='entry';window._lfDate='${ld}';gotoPage('landfill')">ℹ Aaja ko entry ajhai chhaina · pachhillo: <b>${escHtml(fmtBsDate(ld))}</b> — ${ldRows.length} khep, <b>${fmtKg(sum(ldRows))} kg</b> →</div>` : ''}
     <div class="kpi-grid mb8" style="grid-template-columns:repeat(4,1fr)">
       <div class="kpi" style="cursor:pointer" onclick="${go}"><div class="kpi-val" style="color:var(--g2);font-size:15px">${fmtKg(tot)}</div><div class="kpi-lbl">Jamma kg · ${day.length} khep</div></div>
       <div class="kpi"><div class="kpi-val" style="font-size:15px">${fmtKg(brj)}</div><div class="kpi-lbl">Birgunj kg</div></div>
@@ -5766,6 +5772,12 @@ function pageDashboard(){
       const _lf = liveRows('nk_landfill').filter(r=>r.date_bs===todayKey);
       const _kg = _lf.reduce((s2,r)=>s2+(+r.waste_wt||0),0);
       const _pend = _lf.filter(r=>!r.exit_time).length;
+      // Aaja ko entry ajhai nabhae (staff le bholipalta halchhan) — pachhillo entry bhaeko din dekhaune
+      if (!_lf.length){
+        const _ld = lfLastDataDate(lfShiftKey(todayKey,-1));
+        if (_ld){ const _r2 = liveRows('nk_landfill').filter(r=>r.date_bs===_ld); const _k2 = _r2.reduce((s2,r)=>s2+(+r.waste_wt||0),0); const _p = parseBsKey(_ld);
+          return `<div class="kpi" onclick="window._lfView='entry';window._lfDate='${_ld}';gotoPage('landfill')" style="cursor:pointer"><div class="kpi-ico" style="background:var(--gp);color:var(--g2)">🏔</div><div class="kpi-val">${fmtKg(_k2)} kg</div><div class="kpi-lbl">Landfill ${BS_MONTHS[_p.m-1].slice(0,3)} ${_p.d} · ${_r2.length} khep <span class="hint">(aaja ko baki)</span></div></div>`; }
+      }
       return `<div class="kpi" onclick="window._lfView='entry';window._lfDate=bsTodayKey();gotoPage('landfill')" style="cursor:pointer"><div class="kpi-ico" style="background:var(--gp);color:var(--g2)">🏔</div><div class="kpi-val">${fmtKg(_kg)} kg</div><div class="kpi-lbl">Landfill aaja · ${_lf.length} khep${_pend?(' · ⏳'+_pend+' exit baki'):''}</div></div>`;
     })() : ''}
     ${moduleEnabled('dailywork') ? (()=>{
@@ -18390,7 +18402,7 @@ function pageWeighbridge(){
   </div>
   <div class="card">
     <div class="card-title">📋 Aajako Taul Log vs Entry — ${fmtBsDate(dk)}</div>
-    <div class="field" style="margin-bottom:6px">${bsPickerHtml('wb_date', dk)}<button class="btn btn-sm btn-outline mt8" onclick="window._wbDate=bsPickerKey('wb_date');refreshCurrentPage()">Herne</button></div>
+    <div class="field" style="margin-bottom:6px">${bsPickerHtml('wb_date', dk, 'wbDatePicked')}</div>
     <div class="kpi-grid mb8">
       <div class="kpi"><div class="kpi-val">${logs.length}</div><div class="kpi-lbl">Weighbridge ma taul</div></div>
       <div class="kpi"><div class="kpi-val">${lf.length}</div><div class="kpi-lbl">App ma khep</div></div>
@@ -18440,6 +18452,7 @@ function pageWeighbridge(){
     <pre id="wb_raw" style="background:#111;color:#ccc;padding:8px;border-radius:8px;max-height:120px;overflow:auto;font-size:11px;white-space:pre-wrap"></pre>
   </details>`;
 }
+window.wbDatePicked = function(k){ window._wbDate = k; refreshCurrentPage(); };
 async function wbSaveSettings(){
   const g = id => document.getElementById(id);
   wbSaveCfg({baudRate:+g('wb_baud').value, dataBits:+g('wb_bits').value, parity:g('wb_par').value, stopBits:+g('wb_stop').value,
@@ -18571,6 +18584,41 @@ function lfLastWasteType(vnum){
   return r ? r.waste_type : 'Mix';
 }
 function lfRoadLabel(name){ return name || ''; }
+// ═══ LANDFILL: purano entry sajilai dekhine ═══
+// Staff le hijo ko khep bholipalta entry garchhan — aaja ko miti khali dekhda
+// "purano entry harayo" jasto lagthyo. Aba: pachhilla 10 din ko chip (khep/kg),
+// aaja khali bhae pachhillo entry bhaeko din ko suchana, miti feriye aafai list.
+function lfShiftKey(k, n){ const [y,m,d] = k.split('-').map(Number); const x = bsToAd(y,m,d); x.setDate(x.getDate()+n); const b = adToBs(x); return bsKey(b.y,b.m,b.d); }
+function lfLastDataDate(beforeOrOn){
+  let mx = ''; liveRows('nk_landfill').forEach(r=>{ const k = r.date_bs||''; if (k && k <= beforeOrOn && k > mx) mx = k; });
+  return mx;
+}
+function lfRecentDaysHtml(sel, onclickFn){
+  const today = bsTodayKey(), all = liveRows('nk_landfill');
+  const by = {}; all.forEach(r=>{ const k = r.date_bs; if (!k) return; const o = by[k] || (by[k] = {n:0, kg:0}); o.n++; o.kg += (+r.waste_wt||0); });
+  const days = []; for (let i=0;i<10;i++) days.push(lfShiftKey(today, -i));
+  const lbl = k => { const p = parseBsKey(k); return (k===today?'Aaja ':k===lfShiftKey(today,-1)?'Hijo ':'') + BS_MONTHS[p.m-1].slice(0,3)+' '+p.d; };
+  return `<div class="flex gap8" style="overflow-x:auto;padding:2px 0 6px;flex-wrap:nowrap">${days.map(k=>{ const o = by[k]; const act = k===sel;
+    return `<button type="button" class="chip ${act?'active':''}" style="white-space:nowrap;flex:0 0 auto;${!o?'opacity:.55':''}" onclick="${onclickFn}('${k}')">${lbl(k)}<br><b style="font-size:11px">${o?o.n+' khep · '+fmtKg(o.kg/1000)+' t':'—'}</b></button>`; }).join('')}</div>`;
+}
+window.lfPageDate = function(k){ if (!k) return; window._lfDate = k; refreshCurrentPage(); };
+window.lfPagePicked = function(k){ window._lfDate = k; refreshCurrentPage(); };
+// Gaadi number le pachhilla 60 din ka khep khojne
+window.lfSearchVehicle = function(v){
+  window._lfQ = String(v||'').trim();
+  clearTimeout(window._lfQT); window._lfQT = setTimeout(()=>{ refreshCurrentPage(); setTimeout(()=>{ const el = document.getElementById('lf_q'); if (el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 30); }, 350);
+};
+function lfSearchHtml(){
+  const q = (window._lfQ||'').toLowerCase(); if (!q) return '';
+  const from = lfShiftKey(bsTodayKey(), -60);
+  const hits = liveRows('nk_landfill').filter(r=>(r.date_bs||'')>=from && String(r.vehicle||'').toLowerCase().includes(q))
+    .sort((a,b)=>String(b.date_bs).localeCompare(String(a.date_bs)) || String(b.entry_time||'').localeCompare(String(a.entry_time||''))).slice(0,80);
+  return `<div class="card"><div class="card-title">🔎 "${escHtml(window._lfQ)}" — pachhilla 60 din (${hits.length} khep)</div>
+    ${hits.length ? hits.map(r=>`<div class="flex-between" style="font-size:13px;padding:5px 0;border-bottom:1px dashed var(--s4);gap:6px">
+      <span><a href="javascript:void 0" onclick="window._lfQ='';lfPageDate('${r.date_bs}')">${escHtml(fmtBsDate(r.date_bs))}</a> · ${escHtml(lfFmt12(r.entry_time)||'--')} · <b>${escHtml(r.vehicle)}</b> · ${escHtml(lfRemarkOf(r))}</span>
+      <span style="white-space:nowrap"><b style="color:var(--g2)">${fmtKg(r.waste_wt)}</b> <button class="btn btn-sm btn-outline" style="padding:2px 6px" onclick="openLandfillForm('${r.id}')">✏</button></span></div>`).join('') : '<div class="hint">Kehi bhetiena</div>'}
+  </div>`;
+}
 function lfDayRows(dateKey){
   return liveRows('nk_landfill').filter(r=>r.date_bs===dateKey)
     .sort((a,b)=>String(a.entry_time||'').localeCompare(String(b.entry_time||'')) || String(a.created_at||'').localeCompare(String(b.created_at||'')));
@@ -18593,9 +18641,13 @@ function pageLandfill(){
   <div class="section-head"><h2>🏔 Landfill Site</h2>${wbSupported()?wbPillHtml(false):''}<button class="btn btn-sm btn-outline" onclick="landfillLiveRefresh()" title="Naya khep tanne">🔄 <span id="lf_live_stamp" class="hint">${window._lfLiveAt?('Taja: '+new Date(window._lfLiveAt).toTimeString().slice(0,8)):'Taja garnu'}</span></button></div>
   ${lfTabsHtml('entry')}
   <div class="card" style="padding:10px 12px">
-    <div class="field" style="margin-bottom:0"><label>Measurement Date (BS)</label>${bsPickerHtml('lf_filter_date', f)}</div>
-    <button class="btn btn-sm btn-outline mt8" onclick="window._lfDate=bsPickerKey('lf_filter_date');refreshCurrentPage()">Herne</button>
+    ${lfRecentDaysHtml(f, 'lfPageDate')}
+    <div class="field" style="margin-bottom:0"><label>Measurement Date (BS) <span class="hint">— miti feriye aafai dekhincha</span></label>${bsPickerHtml('lf_filter_date', f, 'lfPagePicked')}</div>
+    <div class="field" style="margin:8px 0 0"><input id="lf_q" placeholder="🔎 Gaadi number le pachhilla 60 din ka khep khojnu..." value="${escHtml(window._lfQ||'')}" oninput="lfSearchVehicle(this.value)" autocomplete="off" data-search=""></div>
   </div>
+  ${lfSearchHtml()}
+  ${(!rows.length && (()=>{ const ld = lfLastDataDate(lfShiftKey(f,-1)); return ld; })()) ? (()=>{ const ld = lfLastDataDate(lfShiftKey(f,-1)); const n = lfDayRows(ld).length;
+      return `<div class="card" style="background:var(--yp);border-color:#fde68a;padding:10px 12px">ℹ <b>${escHtml(fmtBsDate(f))}</b> ko khep ajhai entry bhaeko chhaina. Pachhillo entry: <b>${escHtml(fmtBsDate(ld))}</b> — ${n} khep. <button class="btn btn-sm btn-primary" style="margin-left:6px" onclick="lfPageDate('${ld}')">Herne →</button></div>`; })() : ''}
   <div class="kpi-grid mb8">
     <div class="kpi"><div class="kpi-val">${rows.length}</div><div class="kpi-lbl">Khep</div></div>
     <div class="kpi"><div class="kpi-val" style="color:var(--g2)">${fmtKg(tot)}</div><div class="kpi-lbl">Total Weight (kg)</div></div>
@@ -18717,7 +18769,8 @@ function openLandfillForm(id){
   };
   const date = rec?.date_bs || window._lfDate || bsTodayKey();
   const body = `
-    <div class="field"><label>Measurement Date (BS)</label>${bsPickerHtml('lf_date', date)}</div>
+    ${id ? '' : `<div class="flex gap8 mb8" style="flex-wrap:wrap"><button type="button" class="btn btn-sm btn-outline" onclick="lfFormSetDate(lfShiftKey(bsTodayKey(),-1))">⬅ Hijo</button><button type="button" class="btn btn-sm btn-outline" onclick="lfFormSetDate(bsTodayKey())">Aaja</button></div>`}
+    <div class="field"><label>Measurement Date (BS) <span class="hint">— khep kun din ko ho</span></label>${bsPickerHtml('lf_date', date, 'lfFormDatePicked')}</div>
     <datalist id="lf_vehicle_list">${lfVehicles().map(v=>`<option value="${escHtml(v.num)}">${escHtml(lfTypeShort(v.vtype))}${v.empty_weight?(' · khali '+v.empty_weight+' kg'):''}</option>`).join('')}</datalist>
     <datalist id="lf_src_list">${LF_SOURCES.map(s2=>`<option value="${s2}">`).join('')}</datalist>
     <datalist id="lf_wt_list">${LF_WASTE_TYPES.map(s2=>`<option value="${s2}">`).join('')}</datalist>
@@ -18739,6 +18792,20 @@ function openLandfillForm(id){
   lfSheetRender();
   setTimeout(()=>{ try{ document.getElementById('lfs_v_0').focus(); }catch(e){} }, 60);
 }
+// Form ko miti feriyepachhi: tyo din ka gaadi chip, "Aaja Nth khep", jamma ra list sabai tyahi din anusar
+window.lfFormDatePicked = function(k){
+  if (!window._lfSheet) return;
+  window._lfDate = k;
+  try{ lfSheetRender(); }catch(e){}
+  try{ refreshCurrentPageKeepModal(); }catch(e){}
+};
+window.lfFormSetDate = function(k){
+  const p = parseBsKey(k);
+  const y = document.getElementById('lf_date_y'), m = document.getElementById('lf_date_m');
+  if (!y || !m) return;
+  y.value = p.y; m.value = p.m; refreshBsDays('lf_date');
+  document.getElementById('lf_date_d').value = p.d; refreshBsDayLabel('lf_date');
+};
 function lfChipsHtml(){
   const dk = bsPickerKey('lf_date');
   const cnt = {};
@@ -18822,14 +18889,17 @@ function lfSheetTotals(){
   const day = lfDayRows(bsPickerKey('lf_date'));
   const tot = day.reduce((s2,r)=>s2+(+r.waste_wt||0),0), jit = day.filter(r=>r.source==='Jeetpur').reduce((s2,r)=>s2+(+r.waste_wt||0),0);
   const pend = day.filter(r=>!r.exit_time).length;
-  el.innerHTML = `<div class="flex-between"><span>Yo din: ${day.length} khep · <b>Total Waste</b></span><b style="color:var(--g2)">${fmtKg(tot)} kg</b></div>
+  el.innerHTML = `<div class="flex-between"><span>📅 <b>${escHtml(fmtBsDate(bsPickerKey('lf_date')))}</b>: ${day.length} khep · <b>Total Waste</b></span><b style="color:var(--g2)">${fmtKg(tot)} kg</b></div>
     <div class="flex-between hint"><span>Jeetpur ${fmtKg(jit)} kg</span><span>${pend?`<b style="color:var(--a1)">⏳ Exit baki: ${pend}</b>`:'✓ Sabai ko exit bhayo'}</span></div>`;
   const tl = document.getElementById('lf_today_list');
   if (tl) tl.innerHTML = lfTodayListHtml(day);
 }
 // Form bhitrai "k-k entry bhayo" — naya mathi; Exit baki ko time yahi bata bharna milcha
 function lfTodayListHtml(day){
-  if (!day.length) return '';
+  if (!day.length){
+    const k = bsPickerKey('lf_date'), ld = lfLastDataDate(lfShiftKey(k,-1));
+    return ld ? `<div class="hint" style="padding:6px 2px">📋 ${escHtml(fmtBsDate(k))} ko khep ajhai chhaina. Pachhillo entry: <a href="javascript:void 0" onclick="lfFormSetDate('${ld}')">${escHtml(fmtBsDate(ld))} (${lfDayRows(ld).length} khep) herne</a></div>` : '';
+  }
   const list = day.slice().sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')) || String(b.entry_time||'').localeCompare(String(a.entry_time||'')));
   const pend = list.filter(r=>!r.exit_time);
   const row = (r, n) => `<div class="flex-between" style="gap:6px;font-size:12px;padding:5px 0;border-bottom:1px dashed var(--s4)">
@@ -18841,8 +18911,9 @@ function lfTodayListHtml(day){
   const idx = new Map(day.map((r,i)=>[r.id, i+1]));
   return `<div class="card" style="padding:10px 12px">
     ${pend.length ? `<div style="font-weight:800;font-size:13px;color:var(--a1)">⏳ Exit baki (${pend.length}) — time lekhera ✓</div>${pend.map(r=>row(r, idx.get(r.id))).join('')}<div style="height:8px"></div>` : ''}
-    <div style="font-weight:800;font-size:13px">📋 Yo din ka khep (${day.length}) — naya mathi</div>
-    ${list.filter(r=>r.exit_time).slice(0,30).map(r=>row(r, idx.get(r.id))).join('')}
+    <div style="font-weight:800;font-size:13px">📋 ${escHtml(fmtBsDate(bsPickerKey('lf_date')))} ka khep (${day.length}) — naya mathi</div>
+    ${list.filter(r=>r.exit_time).slice(0, window._lfListAll ? 500 : 30).map(r=>row(r, idx.get(r.id))).join('')}
+    ${list.filter(r=>r.exit_time).length > 30 && !window._lfListAll ? `<button type="button" class="btn btn-sm btn-outline mt8" onclick="window._lfListAll=true;lfSheetTotals()">Sabai ${list.filter(r=>r.exit_time).length} khep dekhaune</button>` : ''}
   </div>`;
 }
 window.lfQuickExit = async function(id){
@@ -19078,7 +19149,15 @@ function pageLandfillReport(){
   <div class="card">
     <div class="card-title">Summary — ${BS_MONTHS[mm-1]} ${yy}</div>
     <div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Miti</th><th>Khep</th><th>Total (kg)</th><th>Birgunj</th><th>Jeetpur</th><th></th></tr></thead>
-    <tbody>${dates.length===0?'<tr><td colspan="6" class="hint">Yo mahina entry chhaina</td></tr>':dates.map(d=>`<tr><td>${fmtBsDate(d)}</td><td>${byDate[d].khep}</td><td><b>${fmtKg(byDate[d].total)}</b></td><td>${fmtKg(byDate[d].brj)}</td><td>${fmtKg(byDate[d].jit)}</td><td><button class="btn btn-sm btn-outline" onclick="exportLandfillDayXlsx('${d}')" title="Yo din ko Excel">⬇</button></td></tr>`).join('')}
+    <tbody>${dates.length===0?'<tr><td colspan="6" class="hint">Yo mahina entry chhaina</td></tr>':(()=>{
+      // Mahina ka sabai din (aaja samma) — entry nabhaeko din pani dekhaune; miti thichda tyo din ko Entry khulcha
+      const today = bsTodayKey(), dim = daysInBsMonth(yy, mm), all = [];
+      for (let d0=1; d0<=dim; d0++){ const k = bsKey(yy, mm, d0); if (k > today) break; all.push(k); }
+      return all.map(d=>{ const o = byDate[d];
+        const open = `window._lfView='entry';window._lfDate='${d}';gotoPage('landfill')`;
+        if (!o) return `<tr style="opacity:.6"><td><a href="javascript:void 0" onclick="${open}">${fmtBsDate(d)}</a></td><td colspan="4" class="hint">${d===today?'aaja — entry baki':'⚠ entry chhaina'}</td><td></td></tr>`;
+        return `<tr><td><a href="javascript:void 0" onclick="${open}">${fmtBsDate(d)}</a></td><td>${o.khep}</td><td><b>${fmtKg(o.total)}</b></td><td>${fmtKg(o.brj)}</td><td>${fmtKg(o.jit)}</td><td><button class="btn btn-sm btn-outline" onclick="exportLandfillDayXlsx('${d}')" title="Yo din ko Excel">⬇</button></td></tr>`; }).join('');
+    })()}
     ${dates.length?`<tr style="font-weight:800;border-top:2px solid var(--s3)"><td>JAMMA</td><td>${g.khep}</td><td>${fmtKg(g.total)}</td><td>${fmtKg(g.brj)}</td><td>${fmtKg(g.jit)}</td><td></td></tr>
     <tr style="font-weight:700"><td>TON</td><td></td><td>${fmtKg(g.total/1000)}</td><td>${fmtKg(g.brj/1000)}</td><td>${fmtKg(g.jit/1000)}</td><td></td></tr>`:''}</tbody></table></div>
   </div>`;
